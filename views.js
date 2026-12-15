@@ -419,21 +419,179 @@ function productForm(p = null) {
 
 function priceForm(productId = '', vendorId = '') {
   const D = S.data;
-  modal({
+  const pre = D.products.find((p) => p.id === productId);
+  const m = modal({
     title: 'Add vendor price',
     body: `<div class="form-grid">
-      ${field('Product', sel('product_id', [['', 'Choose…'], ...D.products.map((p) => [p.id, p.name])], productId), 'span2')}
+      ${field('Product', `${inp('product_name', pre?.name || '', 'list="pf-products" placeholder="Type a product name or pick from the list" autocomplete="off" required')}
+        <datalist id="pf-products">${D.products.map((p) => `<option value="${esc(p.name)}"></option>`).join('')}</datalist>
+        <div class="hint" id="pf-new" style="margin-top:6px;display:none">✚ New product – it will be added to this store when you save.</div>`, 'span2')}
+      <div class="span2" id="pf-cat-wrap" style="display:none">${field('Category (for the new product)', sel('category_id', [['', 'Choose later…'], ...S.categories.map((c) => [c.id, `${c.name} · ${num(c.commission_pct).toFixed(2)}%`])]))}</div>
       ${field('Vendor', sel('vendor_id', [['', 'Choose…'], ...D.vendors.map((v) => [v.id, v.name])], vendorId || D.vendors.find((v) => v.kind === 'Supplier')?.id))}
       ${field('Price per unit', inp('price', '', 'type="number" step="0.01" min="0" required'))}
       ${field('Effective from', inp('effective_from', today(), 'type="date"'))}
       ${field('Notes', inp('notes'))}
       <p class="hint span2">New orders for this product and vendor will auto-fill this price. Older orders keep the price they had.</p></div>`,
     onSave: async (f) => {
-      if (!f.product_id || !f.vendor_id || nOrNull(f.price) == null) { L.toast('Product, vendor and price are required', true); return false; }
-      if (!(await L.save('vendor_prices', { store_id: S.storeId, product_id: f.product_id, vendor_id: f.vendor_id, price: +f.price, effective_from: f.effective_from || today(), notes: f.notes || null }))) return false;
+      const name = (f.product_name || '').replace(/\s+/g, ' ').trim();
+      if (!name || !f.vendor_id || nOrNull(f.price) == null) { L.toast('Product, vendor and price are required', true); return false; }
+      let prod = D.products.find((p) => p.name.toLowerCase() === name.toLowerCase());
+      if (!prod) {
+        const { data, error } = await L.sb.from('products').insert({ store_id: S.storeId, name, category_id: f.category_id || null, fulfilment: 'FBM', active: true }).select('id,name').single();
+        if (error) { L.toast(error.message, true); return false; }
+        prod = data;
+      }
+      if (!(await L.save('vendor_prices', { store_id: S.storeId, product_id: prod.id, vendor_id: f.vendor_id, price: +f.price, effective_from: f.effective_from || today(), notes: f.notes || null }))) return false;
       await L.loadStoreData(); L.renderView();
     },
   });
+  const nameIn = $('[name=product_name]', m.root);
+  const sync = () => {
+    const v = nameIn.value.trim().toLowerCase();
+    const isNew = !!v && !D.products.some((p) => p.name.toLowerCase() === v);
+    $('#pf-new', m.root).style.display = isNew ? '' : 'none';
+    $('#pf-cat-wrap', m.root).style.display = isNew ? '' : 'none';
+  };
+  nameIn.addEventListener('input', sync); sync();
+}
+
+// =========================================================== PURCHASES (daily buying from vendors, paid / pending, month-wise)
+let purMonth = '';   // '' = all months, else 'YYYY-MM'
+let purVendor = '';  // '' = all vendors
+function purchases(el) {
+  const D = S.data; const fin = L.canFinance(); const canW = L.canWrite('orders');
+  const lineTotal = (o) => num(o.unit_cost) * num(o.qty);
+  const all = D.orders.filter((o) => !purVendor || o.vendor_id === purVendor);
+  const pays = D.vpay.filter((p) => !purVendor || p.vendor_id === purVendor);
+  // month-wise summary
+  const months = {};
+  const bucket = (k) => (months[k] = months[k] || { lines: 0, units: 0, bought: 0, paidLines: 0, pending: 0, transferred: 0, noCost: 0 });
+  for (const o of all) {
+    const b = bucket(monthKey(o.order_date)); b.lines++; b.units += num(o.qty); b.bought += lineTotal(o);
+    if (o.unit_cost == null) b.noCost++;
+    if (o.vendor_paid === 'Paid') b.paidLines += lineTotal(o); else b.pending += lineTotal(o);
+  }
+  for (const p of pays) bucket(monthKey(p.pay_date)).transferred += num(p.amount);
+  const mkeys = Object.keys(months).filter(Boolean).sort().reverse();
+  if (purMonth && !months[purMonth]) purMonth = '';
+  const shown = all.filter((o) => !purMonth || monthKey(o.order_date) === purMonth)
+    .sort((a, b) => (b.order_date || '').localeCompare(a.order_date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
+  const tot = { bought: sum(shown, lineTotal), paid: sum(shown.filter((o) => o.vendor_paid === 'Paid'), lineTotal), pending: sum(shown.filter((o) => o.vendor_paid !== 'Paid'), lineTotal), units: sum(shown, 'qty') };
+  const byDay = groupBy(shown, (o) => o.order_date || '');
+  const vName = (id) => D.vendorById[id]?.name || '—';
+  const pName = (id) => D.productById[id]?.name || '(product removed)';
+
+  el.innerHTML = `
+  <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · purchases from vendors</div>
+    <h1 style="margin:4px 0 2px">Purchases</h1><p class="faint" style="margin:0">Every product you buy, the day you buy it – with the vendor, price and whether it is paid.</p></div>
+    <div class="chip-row">${canW ? `<button class="btn primary" id="pu-add">${icon('plus')}Add purchase</button>` : ''}<button class="btn" id="pu-csv">${icon('down')}Export</button></div></div>
+  <div class="toolbar" style="margin-top:12px">
+    ${sel('pu-vendor', [['', 'All vendors'], ...D.vendors.map((v) => [v.id, v.name])], purVendor).replace('name="pu-vendor"', 'id="pu-vendor" style="width:auto"')}
+    ${sel('pu-month', [['', 'All months'], ...mkeys.map((k) => [k, monthLabel(k)])], purMonth).replace('name="pu-month"', 'id="pu-month" style="width:auto"')}
+  </div>
+  <div class="grid kpis stagger" style="margin-top:12px">
+    ${kpi(purMonth ? `Bought in ${monthLabel(purMonth)}` : 'Bought (all time)', money(tot.bought), `${shown.length} lines · ${tot.units} units`)}
+    ${kpi('Paid', money(tot.paid), 'lines marked Paid', 'good')}
+    ${kpi('Pending', money(tot.pending), `${shown.filter((o) => o.vendor_paid !== 'Paid').length} lines still to pay`, tot.pending ? 'bad' : '')}
+    ${fin ? kpi('Money transferred', money(sum(pays.filter((p) => !purMonth || monthKey(p.pay_date) === purMonth), 'amount')), 'bank transfers to vendors (Finance)') : ''}
+  </div>
+
+  <div class="card" style="margin-top:14px"><div class="section-title" style="margin-top:0"><h3>Month by month</h3><span class="faint">tap a month to see its purchases</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Month</th><th class="r">Lines</th><th class="r">Units</th><th class="r">Purchased</th><th class="r">Paid</th><th class="r">Pending</th>${fin ? '<th class="r">Transferred</th>' : ''}</tr></thead><tbody>
+    ${mkeys.map((k) => { const b = months[k]; return `<tr class="click ${k === purMonth ? 'on' : ''}" data-pm="${k}" style="cursor:pointer"><td><b>${monthLabel(k)}</b>${b.noCost ? ` <span class="faint" style="font-size:12px">· ${b.noCost} without price</span>` : ''}</td><td class="r num">${b.lines}</td><td class="r num">${b.units}</td><td class="r num"><b>${money(b.bought)}</b></td><td class="r num good">${money(b.paidLines)}</td><td class="r num ${b.pending ? 'bad' : ''}">${money(b.pending)}</td>${fin ? `<td class="r num">${money(b.transferred)}</td>` : ''}</tr>`; }).join('') || `<tr><td colspan="7" class="faint">No purchases yet.</td></tr>`}
+    </tbody></table></div></div>
+
+  <div class="section-title"><h3>${purMonth ? monthLabel(purMonth) : 'All purchases'} – day by day</h3>${canW && shown.some((o) => o.vendor_paid !== 'Paid') ? `<button class="btn sm" id="pu-payall">${icon('check')}Mark all shown as Paid</button>` : ''}</div>
+  ${Object.keys(byDay).sort().reverse().map((d) => { const rows = byDay[d]; return `
+    <div class="card" style="margin-bottom:10px;padding:0">
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)"><b>${d ? dateLabel(d) : 'No date'}</b><span class="faint">${rows.length} item${rows.length > 1 ? 's' : ''} · <b class="num" style="color:var(--text)">${money(sum(rows, lineTotal))}</b></span></div>
+      <div class="table-wrap" style="border:0;border-radius:0"><table><thead><tr><th>Product</th><th>Vendor</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th><th>Status</th><th></th></tr></thead><tbody>
+      ${rows.map((o) => `<tr><td><b>${esc(pName(o.product_id))}</b>${o.variant ? ` <span class="pill">${esc(o.variant)}</span>` : ''}${o.notes ? `<div class="faint" style="font-size:12px">${esc(o.notes)}</div>` : ''}</td><td>${esc(vName(o.vendor_id))}</td><td class="r num">${o.qty}</td><td class="r num">${o.unit_cost == null ? '<span class="warn">add price</span>' : money(o.unit_cost)}</td><td class="r num"><b>${money(lineTotal(o))}</b></td>
+        <td>${canW ? `<button type="button" class="pill ${o.vendor_paid === 'Paid' ? 'Delivered' : 'Returned'}" data-ptog="${o.id}" title="Tap to switch Paid / Pending" style="cursor:pointer;border:0">${o.vendor_paid === 'Paid' ? '✓ Paid' : '● Pending'}</button>` : esc(o.vendor_paid)}</td>
+        <td>${canW ? editBtn(`data-pe="${o.id}"`) : ''}</td></tr>`).join('')}
+      </tbody></table></div></div>`; }).join('') || '<div class="card empty faint">No purchases for this filter.</div>'}`;
+
+  $('#pu-vendor', el).addEventListener('change', (e) => { purVendor = e.target.value; L.renderView(); });
+  $('#pu-month', el).addEventListener('change', (e) => { purMonth = e.target.value; L.renderView(); });
+  $$('[data-pm]', el).forEach((r) => r.addEventListener('click', () => { purMonth = purMonth === r.dataset.pm ? '' : r.dataset.pm; L.renderView(); }));
+  $('#pu-add', el)?.addEventListener('click', () => purchaseForm());
+  $$('[data-pe]', el).forEach((b) => b.addEventListener('click', () => purchaseForm(D.orders.find((o) => o.id === b.dataset.pe))));
+  $$('[data-ptog]', el).forEach((b) => b.addEventListener('click', async () => {
+    const o = D.orders.find((x) => x.id === b.dataset.ptog); const next = o.vendor_paid === 'Paid' ? 'Pending' : 'Paid';
+    const { error } = await L.sb.from('orders').update({ vendor_paid: next }).eq('id', o.id);
+    if (error) return L.toast(L.friendlyError(error), true);
+    o.vendor_paid = next; L.toast(`Marked ${next}`); L.renderView();
+  }));
+  $('#pu-payall', el)?.addEventListener('click', async () => {
+    const ids = shown.filter((o) => o.vendor_paid !== 'Paid').map((o) => o.id);
+    if (!confirm(`Mark ${ids.length} purchase line(s) as Paid?`)) return;
+    const { error } = await L.sb.from('orders').update({ vendor_paid: 'Paid' }).in('id', ids);
+    if (error) return L.toast(L.friendlyError(error), true);
+    await L.loadStoreData(); L.renderView(); L.toast('Marked as Paid');
+  });
+  $('#pu-csv', el).addEventListener('click', () => L.downloadCSV('purchases', shown.map((o) => ({
+    Date: o.order_date, Product: pName(o.product_id), Variant: o.variant || '', Vendor: vName(o.vendor_id), Qty: o.qty,
+    'Unit price': o.unit_cost ?? '', Total: lineTotal(o), Status: o.vendor_paid, Notes: o.notes || '' }))));
+}
+
+// Add / edit one purchase line. Product can be picked or typed (a new name creates the product).
+function purchaseForm(o = null) {
+  const D = S.data; const isNew = !o;
+  o = o || { order_date: today(), qty: 1, status: 'Ordered', purpose: 'Daraz', vendor_paid: 'Pending', vendor_id: purVendor || D.vendors.find((v) => v.kind === 'Supplier')?.id };
+  const pre = D.productById[o.product_id];
+  const m = modal({
+    title: isNew ? 'Add purchase' : 'Edit purchase',
+    body: `<div class="form-grid">
+      ${field('Date you bought it', inp('order_date', o.order_date, 'type="date" required'))}
+      ${field('Vendor', sel('vendor_id', [['', 'Choose…'], ...D.vendors.map((v) => [v.id, v.name])], o.vendor_id))}
+      ${field('Product', `${inp('product_name', pre?.name || '', 'list="pu-products" placeholder="Type a product name or pick from the list" autocomplete="off" required')}
+        <datalist id="pu-products">${D.products.map((p) => `<option value="${esc(p.name)}"></option>`).join('')}</datalist>
+        <div class="hint" id="pu-new" style="margin-top:6px;display:none">✚ New product – it will be added to this store when you save.</div>`, 'span2')}
+      ${field('Variant / colour / size', inp('variant', o.variant, 'placeholder="optional"'))}
+      ${field('Quantity', inp('qty', o.qty, 'type="number" min="1" step="1" required'))}
+      ${field('Price per unit', inp('unit_cost', o.unit_cost, 'type="number" step="0.01" min="0" required'))}
+      ${field('Total', '<div class="input num" id="pu-total" style="display:flex;align-items:center;font-weight:700">—</div>')}
+      ${field('Payment status', sel('vendor_paid', [['Pending', 'Pending – not paid yet'], ['Paid', 'Paid']], o.vendor_paid))}
+      ${field('Bought for', sel('purpose', [['Daraz', 'Daraz order / stock'], ['Personal', 'Personal']], o.purpose))}
+      ${field('Notes', inp('notes', o.notes, 'placeholder="bill no., remarks…"'), 'span2')}
+      <p class="hint span2" id="pu-hint"></p></div>`,
+    extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="pu-del">${icon('trash')}Delete</button>` : '',
+    onSave: async (f) => {
+      const name = (f.product_name || '').replace(/\s+/g, ' ').trim();
+      if (!name || !f.order_date || nOrNull(f.unit_cost) == null) { L.toast('Date, product and price are required', true); return false; }
+      let prod = D.products.find((p) => p.name.toLowerCase() === name.toLowerCase());
+      if (!prod) {
+        const { data, error } = await L.sb.from('products').insert({ store_id: S.storeId, name, fulfilment: 'FBM', active: true }).select('id,name').single();
+        if (error) { L.toast(L.friendlyError(error), true); return false; }
+        prod = data;
+      }
+      const row = { store_id: S.storeId, order_date: f.order_date, product_id: prod.id, vendor_id: f.vendor_id || null, variant: f.variant || null, qty: Math.max(1, Math.round(num(f.qty)) || 1),
+        unit_cost: +f.unit_cost, vendor_paid: f.vendor_paid, purpose: f.purpose, notes: f.notes || null };
+      if (isNew) Object.assign(row, { status: 'Ordered', redispatched: false });
+      if (!(await L.save('orders', row, isNew ? null : o.id))) return false;
+      // keep the vendor price list current so the next purchase auto-fills
+      if (f.vendor_id && !D.curPrice[f.vendor_id + '|' + prod.id] || (f.vendor_id && num(D.curPrice[f.vendor_id + '|' + prod.id]?.price) !== +f.unit_cost)) {
+        await L.sb.from('vendor_prices').insert({ store_id: S.storeId, product_id: prod.id, vendor_id: f.vendor_id, price: +f.unit_cost, effective_from: f.order_date, notes: 'from purchase' });
+      }
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+  const $f = (n) => $(`[name=${n}]`, m.root);
+  const calc = () => { const t = num($f('qty').value) * num($f('unit_cost').value); $('#pu-total', m.root).textContent = t ? money(t) : '—'; };
+  const onProduct = () => {
+    const v = $f('product_name').value.trim().toLowerCase();
+    const p = D.products.find((x) => x.name.toLowerCase() === v);
+    $('#pu-new', m.root).style.display = v && !p ? '' : 'none';
+    const cp = p && (D.curPrice[$f('vendor_id').value + '|' + p.id] || D.curPriceByProduct[p.id]);
+    $('#pu-hint', m.root).textContent = cp ? `Last price for this product: ${money(cp.price)} (${D.vendorById[cp.vendor_id]?.name || 'vendor'}, ${dateLabel(cp.effective_from)})` : '';
+    if (cp && isNew && !$f('unit_cost').value) { $f('unit_cost').value = cp.price; }
+    calc();
+  };
+  ['qty', 'unit_cost'].forEach((n) => $f(n).addEventListener('input', calc));
+  $f('product_name').addEventListener('input', onProduct); $f('product_name').addEventListener('change', onProduct);
+  $f('vendor_id').addEventListener('change', onProduct);
+  onProduct();
+  $('#pu-del', m.root)?.addEventListener('click', async () => { if (await L.remove('orders', o.id, 'this purchase')) { m.close(); await L.loadStoreData(); L.renderView(); } });
 }
 
 // =========================================================== VENDORS
@@ -966,5 +1124,5 @@ function storeForm() {
   });
 }
 
-window.Views = { dashboard, orders, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
+window.Views = { dashboard, orders, purchases, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
 })();

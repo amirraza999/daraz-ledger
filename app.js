@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '4';
+const APP_VERSION = '5';
 (() => {
 'use strict';
 
@@ -425,6 +425,7 @@ function makeChart(canvas, cfg) {
 const NAV = [
   ['dashboard', 'Dashboard', 'dash'],
   ['orders', 'Orders', 'orders'],
+  ['purchases', 'Purchases', 'cart'],
   ['products', 'Products', 'box'],
   ['vendors', 'Vendors', 'vendor'],
   ['finance', 'Finance', 'money', () => canFinance()],
@@ -432,7 +433,7 @@ const NAV = [
   ['calculator', 'FBM / FBD Calculator', 'calc'],
   ['settings', 'Settings', 'gear'],
 ];
-const MOBILE_NAV = [['dashboard', 'Home', 'dash'], ['orders', 'Orders', 'orders'], ['products', 'Products', 'box'], ['calculator', 'Calculator', 'calc'], ['more', 'More', 'more']];
+const MOBILE_NAV = [['dashboard', 'Home', 'dash'], ['orders', 'Orders', 'orders'], ['purchases', 'Purchases', 'cart'], ['products', 'Products', 'box'], ['more', 'More', 'more']];
 
 function renderShell() {
   const st = store();
