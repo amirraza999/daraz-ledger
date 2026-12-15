@@ -1,4 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
+const APP_VERSION = '3';
 (() => {
 'use strict';
 
@@ -445,6 +446,7 @@ function renderShell() {
           <button class="btn sm" id="theme-btn" type="button">${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light' : 'Dark'}</button>
           <button class="btn sm" id="logout-btn" type="button">${icon('out')}Sign out</button>
         </div>
+        <div class="faint" style="font-size:11px;margin-top:8px">App version ${APP_VERSION}</div>
       </div>
     </aside>
     <main class="main">
@@ -487,7 +489,7 @@ function openMoreMenu() {
     body: `<div class="bars">${items.map(([k, l, i]) => `<button type="button" class="nav-item" data-more="${k}">${icon(i)}${esc(l)}</button>`).join('')}
       <hr style="border:0;border-top:1px solid var(--line);width:100%">
       <div class="muted" style="font-size:13px">${esc(S.profile.full_name || S.profile.email)} · ${esc(S.profile.role)}</div>
-      <div class="chip-row"><button type="button" class="btn sm" data-t>${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light mode' : 'Dark mode'}</button><button type="button" class="btn sm" data-l>${icon('out')}Sign out</button></div></div>`,
+      <div class="chip-row"><button type="button" class="btn sm" data-t>${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light mode' : 'Dark mode'}</button><button type="button" class="btn sm" data-l>${icon('out')}Sign out</button></div><div class="faint" style="font-size:11px;margin-top:10px">App version ${APP_VERSION}</div></div>`,
   });
   $$('[data-more]', m.root).forEach((b) => b.addEventListener('click', () => { m.close(); go(b.dataset.more); }));
   $('[data-t]', m.root).addEventListener('click', (e) => { m.close(); toggleTheme(e); });
@@ -613,7 +615,12 @@ window.addEventListener('hashchange', () => {
   const h = location.hash.replace('#/', '');
   if (S.profile?.active && h && h !== S.view && NAV.some((n) => n[0] === h)) { S.view = h; renderShell(); renderView(); }
 });
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  // always check for a new version; reload once when an update takes over so old cached code never lingers
+  const hadController = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController && !reloaded) { reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((r) => r.update()).catch(() => {});
+}
 
 // expose for views.js
 window.Ledger = {
