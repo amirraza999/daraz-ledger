@@ -743,28 +743,72 @@ function storeSettings(el) {
   });
 }
 
+// Searchable Daraz commission reference; onPick(row, version) when a rate is chosen.
+function rateCardPicker(onPick) {
+  const cards = window.DARAZ_RATECARD || [];
+  const m = modal({
+    title: 'Daraz commission rate card',
+    body: `<p class="hint" style="margin:0 0 10px">Search a Daraz category. Newer rates (1 Jun 2026) are listed first; the full 2021 table fills the gaps. Always confirm in Seller Center › Finance.</p>
+      <input class="input" id="rc-q" placeholder="e.g. pen, pillow, car, medical, bags…" autocomplete="off">
+      <div id="rc-list" style="margin-top:10px;max-height:55vh;overflow:auto"></div>`,
+  });
+  const list = $('#rc-list', m.root);
+  const draw = () => {
+    const words = $('#rc-q', m.root).value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    let html = '';
+    cards.forEach((v, vi) => {
+      const rows = v.rows.map((r, ri) => [r, ri]).filter(([r]) => words.every((w) => r.slice(0, 3).join(' ').toLowerCase().includes(w)));
+      if (!rows.length) return;
+      html += `<div class="eyebrow" style="margin:12px 0 6px">${esc(v.label)} · ${rows.length}</div>`;
+      html += rows.slice(0, 120).map(([r, ri]) => `<button type="button" class="rc-row" data-rc="${vi}:${ri}" style="width:100%;text-align:left;display:flex;gap:10px;align-items:center;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--text);margin-bottom:6px;cursor:${onPick ? 'pointer' : 'default'}">
+        <span style="flex:1;min-width:0"><b>${esc(r[0])}</b><span class="faint"> › ${esc(rcPath(r).split(' › ').slice(1).join(' › '))}</span></span>
+        <b class="num">${num(r[3]).toFixed(2)}%</b></button>`).join('');
+    });
+    list.innerHTML = html || '<div class="empty faint">No match. Try a broader word.</div>';
+    if (onPick) $$('[data-rc]', list).forEach((b) => b.addEventListener('click', () => { const [vi, ri] = b.dataset.rc.split(':').map(Number); m.close(); onPick(cards[vi].rows[ri], cards[vi]); }));
+  };
+  $('#rc-q', m.root).addEventListener('input', draw);
+  draw();
+  setTimeout(() => $('#rc-q', m.root)?.focus(), 50);
+}
+const rcPath = (r) => [r[0], r[1], r[2]].filter((x, i, a) => x && a.indexOf(x) === i).join(' › ');
+const RC_SOURCE = { 2026: 'Daraz rate card eff. 1 Jun 2026', 2021: 'Daraz commission table (Jan 2021)' };
+
 function categoriesView(el) {
   const canEdit = L.isAdmin() || L.role() === 'manager';
   const used = groupBy(S.data.products, (p) => p.category_id || '');
-  el.innerHTML = `<p class="hint" style="margin:0 0 12px">Commission is set per category and applies to every product in it, in every store. The starting rates are estimates from public 2026 Daraz Pakistan sources – check each against your Seller Center commission sheet and edit here.</p>
-    <div class="toolbar">${canEdit ? `<button class="btn primary" id="cat-add">${icon('plus')}New category</button>` : ''}</div>
-    <div class="table-wrap"><table><thead><tr><th>Category</th><th class="r">Commission %</th><th>Products</th><th>Notes</th><th></th></tr></thead><tbody>
-    ${S.categories.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td class="r num">${num(c.commission_pct).toFixed(2)}%</td><td class="wrap faint">${(used[c.id] || []).map((p) => esc(p.name)).join(', ') || '—'}</td><td class="faint wrap">${esc(c.notes || '')}</td><td>${canEdit ? editBtn(`data-ce="${c.id}"`) : ''}</td></tr>`).join('')}
+  el.innerHTML = `<p class="hint" style="margin:0 0 12px">Commission is set per category and applies to every product in it, in every store. Each rate shows the Daraz category it was matched to and where the rate came from. Use <b>Daraz rate card</b> to look up any category, and update a rate here when your Seller Center commission sheet changes.</p>
+    <div class="toolbar">${canEdit ? `<button class="btn primary" id="cat-add">${icon('plus')}New category</button>` : ''}<button class="btn" id="cat-rc">${icon('calc')}Daraz rate card</button></div>
+    <div class="table-wrap"><table><thead><tr><th>Category</th><th class="r">Commission %</th><th>Matched Daraz category</th><th>Products</th><th></th></tr></thead><tbody>
+    ${S.categories.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td class="r num"><b>${num(c.commission_pct).toFixed(2)}%</b></td><td class="wrap">${esc(c.daraz_ref || '—')}<div class="faint" style="font-size:12px">${esc(c.rate_source || c.notes || '')}${c.rate_updated ? ' · set ' + esc(dateLabel(c.rate_updated)) : ''}</div></td><td class="wrap faint">${(used[c.id] || []).map((p) => esc(p.name)).join(', ') || '—'}</td><td>${canEdit ? editBtn(`data-ce="${c.id}"`) : ''}</td></tr>`).join('')}
     </tbody></table></div>`;
   const form = (c = {}) => {
     const m = modal({
       title: c.id ? 'Edit category' : 'New category',
-      body: `<div class="form-grid">${field('Name', inp('name', c.name, 'required'), 'span2')}${field('Commission %', inp('commission_pct', c.commission_pct ?? 10, 'type="number" step="0.01" min="0" max="100" required'))}${field('Notes', inp('notes', c.notes))}</div>`,
+      body: `<div class="form-grid">${field('Name', inp('name', c.name, 'required'), 'span2')}
+        ${field('Commission %', inp('commission_pct', c.commission_pct ?? 10, 'type="number" step="0.01" min="0" max="100" required'))}
+        ${field('Rate source', inp('rate_source', c.rate_source || 'My Seller Center'))}
+        ${field('Matched Daraz category', `<div style="display:flex;gap:6px">${inp('daraz_ref', c.daraz_ref)}<button type="button" class="btn" id="cf-rc">Pick</button></div>`, 'span2')}
+        ${field('Notes', inp('notes', c.notes), 'span2')}</div>`,
       extraLeft: c.id && L.canDelete() ? `<button type="button" class="btn danger" id="cd">${icon('trash')}Delete</button>` : '',
       onSave: async (f) => {
         if (!f.name) { L.toast('Name is required', true); return false; }
-        if (!(await L.save('categories', { name: f.name, commission_pct: num(f.commission_pct), notes: f.notes || null }, c.id))) return false;
+        const changed = !c.id || num(f.commission_pct) !== num(c.commission_pct) || (f.daraz_ref || null) !== (c.daraz_ref || null);
+        const row = { name: f.name, commission_pct: num(f.commission_pct), notes: f.notes || null, daraz_ref: f.daraz_ref || null, rate_source: f.rate_source || null };
+        if (changed) row.rate_updated = today();
+        if (!(await L.save('categories', row, c.id))) return false;
         await L.refresh();
       },
     });
+    $('#cf-rc', m.root).addEventListener('click', () => rateCardPicker((r, v) => {
+      $('[name=commission_pct]', m.root).value = r[3];
+      $('[name=daraz_ref]', m.root).value = rcPath(r);
+      $('[name=rate_source]', m.root).value = RC_SOURCE[v.key] || v.label;
+    }));
     $('#cd', m.root)?.addEventListener('click', async () => { if (await L.remove('categories', c.id, `category "${c.name}"`)) { m.close(); await L.refresh(); } });
   };
   $('#cat-add')?.addEventListener('click', () => form());
+  $('#cat-rc').addEventListener('click', () => rateCardPicker(null));
   $$('[data-ce]', el).forEach((b) => b.addEventListener('click', () => form(S.categories.find((c) => c.id === b.dataset.ce))));
 }
 

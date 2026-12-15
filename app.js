@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '3';
+const APP_VERSION = '4';
 (() => {
 'use strict';
 
@@ -370,14 +370,16 @@ function downloadCSV(name, rows) {
 
 // ---------- modal ----------
 function modal({ title, body, onSave, saveText = 'Save', extraLeft = '', wide = false }) {
-  const root = $('#modal-root');
+  // each modal gets its own layer so one can open on top of another (e.g. a picker over a form)
+  const root = document.createElement('div');
+  $('#modal-root').appendChild(root);
   root.innerHTML = `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true" ${wide ? 'style="max-width:860px"' : ''}>
     <header><h3>${esc(title)}</h3><button class="btn icon ghost" data-close aria-label="Close">${icon('x')}</button></header>
     <form class="body" novalidate>${body}</form>
     <footer>${extraLeft ? `<div class="left">${extraLeft}</div>` : ''}<button class="btn" data-close type="button">Cancel</button>${onSave ? `<button class="btn primary" data-save type="button">${esc(saveText)}</button>` : ''}</footer>
   </div></div>`;
-  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
-  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  const close = () => { root.remove(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape' && root === $('#modal-root').lastElementChild) close(); };
   document.addEventListener('keydown', onKey);
   $$('[data-close]', root).forEach((b) => b.addEventListener('click', close));
   $('.modal-back', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-back')) close(); });
