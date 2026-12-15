@@ -11,78 +11,131 @@ const editBtn = (attr) => `<button class="btn sm icon" ${attr} title="Edit" aria
 function kpi(label, value, sub = '', cls = '') {
   return `<div class="card kpi ${cls}"><div class="label">${esc(label)}</div><div class="value num">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
 }
+// animated KPI: n = number, fmt = money|int|pct, delta = {now, prev, goodUp}
+function kpiA({ label, n, fmt = 'money', sub = '', ico = '', cls = '', tone = '', delta = null }) {
+  const shown = fmt === 'money' ? money(n) : fmt === 'pct' ? pct(n) : L.num(n).toLocaleString('en-PK');
+  let d = '';
+  if (delta && delta.prev != null && isFinite(delta.prev) && delta.prev !== 0) {
+    const ch = (delta.now - delta.prev) / Math.abs(delta.prev);
+    const good = delta.goodUp === false ? ch <= 0 : ch >= 0;
+    d = `<span class="delta ${good ? 'up' : 'down'}" title="vs previous period: ${esc(fmt === 'money' ? money(delta.prev) : delta.prev)}">${icon(ch >= 0 ? 'up' : 'down')}${Math.abs(ch * 100).toFixed(0)}%</span>`;
+  }
+  return `<div class="card kpi ${cls}">
+    <div class="kpi-top"><span class="kpi-ico ${tone}">${icon(ico)}</span>${d}</div>
+    <div class="label">${esc(label)}</div>
+    <div class="value num ${tone === 'good' && n < 0 ? 'bad' : ''}"><span data-count="${L.num(n)}" data-fmt="${fmt}">${shown}</span></div>
+    ${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+}
 function emptyRow(cols, text = 'Nothing here for this period.') { return `<tr><td colspan="${cols}" class="empty">${esc(text)}</td></tr>`; }
+const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening'; };
 
 // =========================================================== DASHBOARD
 function dashboard(el) {
   const D = S.data; const fin = L.canFinance();
   const orders = D.orders.filter((o) => L.inPeriod(o.order_date));
   const st = L.orderStats(orders);
-  const ledger = fin ? L.monthlyLedger().filter((r) => L.monthInPeriod(r.k)) : [];
-  const t = ledger.reduce((a, r) => { for (const k of ['received', 'supplier', 'packaging', 'otherVendor', 'rider', 'ads', 'costs', 'net', 'parcels']) a[k] = (a[k] || 0) + r[k]; return a; }, {});
+  const pr = L.prevPeriodRange();
+  const stPrev = pr ? L.orderStats(D.orders.filter((o) => L.inRange(o.order_date, pr))) : null;
+  const allLedger = fin ? L.monthlyLedger() : [];
+  const ledger = allLedger.filter((r) => L.monthInPeriod(r.k));
+  const tot = (rows) => rows.reduce((a, r) => { for (const k of ['received', 'supplier', 'packaging', 'otherVendor', 'rider', 'ads', 'costs', 'net', 'parcels', 'statements']) a[k] = (a[k] || 0) + r[k]; return a; }, {});
+  const t = tot(ledger); const tp = pr ? tot(allLedger.filter((r) => L.monthInRange(r.k, pr))) : null;
+  const dl = (k, goodUp = true) => (tp ? { now: t[k] || 0, prev: tp[k] || 0, goodUp } : null);
   const alerts = L.dataAlerts();
   const econ = L.productEconomics(orders).filter((x) => x.units > 0).sort((a, b) => b.units - a.units);
+  const maxUnits = Math.max(1, ...econ.map((x) => x.units));
+  const paidOut = (t.supplier || 0) + (t.packaging || 0) + (t.otherVendor || 0);
+  const name = (S.profile.full_name || S.profile.email || '').split(/[ @]/)[0];
 
   el.innerHTML = `
-    <div class="muted" style="margin:-4px 0 14px;font-size:13px">${esc(L.store().name)} · ${esc(L.periodLabel())}</div>
-    <div class="grid kpis">
-      ${fin ? kpi('Net cash profit', `<span class="${t.net >= 0 ? 'good' : 'bad'}">${money(t.net || 0)}</span>`, 'Daraz receipts − vendors − rider − ads', 'hero') : ''}
-      ${fin ? kpi('Received from Daraz', money(t.received || 0), `${sum(ledger, 'statements')} statements`) : ''}
-      ${fin ? kpi('Paid to vendors', money((t.supplier || 0) + (t.packaging || 0) + (t.otherVendor || 0)), `incl. ${money(t.packaging || 0)} packaging`) : ''}
-      ${fin ? kpi('Ad spend', money(t.ads || 0)) : ''}
-      ${fin ? kpi('Rider payments', money(t.rider || 0), `${L.num(t.parcels)} parcels logged`) : ''}
-      ${kpi('Products purchased', money(st.cost), `${st.units} units · ${st.lines} order lines`)}
-      ${kpi('Delivered', st.delivered, `of ${st.lines} orders`)}
-      ${kpi('Returned', st.returned, `${st.redispatched} re-dispatched · return rate ${pct(st.returnRate)}`)}
-      ${kpi('Owed to vendors', `<span class="${st.vendorDue ? 'warn' : ''}">${money(st.vendorDue)}</span>`, `${st.vendorDueLines} unpaid lines`)}
+    <section class="hero-head">
+      <div>
+        <div class="eyebrow">${esc(L.store().name)} · ${esc(L.periodLabel())}</div>
+        <h1>${greet()}, ${esc(name)} 👋</h1>
+        <p class="muted">${fin ? `You kept <b class="${(t.net || 0) >= 0 ? 'good' : 'bad'}">${money(t.net || 0)}</b> after paying vendors, riders and ads.` : `${st.lines} orders · ${st.units} units in this period.`}</p>
+      </div>
+      <div class="chip-row">
+        ${L.canWrite('orders') ? `<button class="btn primary" id="q-order">${icon('plus')}New order</button>` : ''}
+        ${fin && L.canWrite('settlements') ? `<button class="btn" id="q-settle">${icon('wallet')}Add Daraz payment</button>` : ''}
+        <button class="btn icon" id="q-refresh" title="Refresh data" aria-label="Refresh">${icon('refresh')}</button>
+      </div>
+    </section>
+
+    <div class="grid kpis stagger">
+      ${fin ? kpiA({ label: 'Net cash profit', n: t.net || 0, ico: 'chart', tone: 'good', cls: 'hero', sub: 'Daraz receipts − vendors − rider − ads', delta: dl('net') }) : ''}
+      ${fin ? kpiA({ label: 'Received from Daraz', n: t.received || 0, ico: 'wallet', tone: 'cyan', sub: `${t.statements || 0} statements`, delta: dl('received') }) : ''}
+      ${fin ? kpiA({ label: 'Paid to vendors', n: paidOut, ico: 'vendor', tone: 'violet', sub: `incl. ${money(t.packaging || 0)} packaging`, delta: tp ? { now: paidOut, prev: (tp.supplier || 0) + (tp.packaging || 0) + (tp.otherVendor || 0), goodUp: false } : null }) : ''}
+      ${fin ? kpiA({ label: 'Ad spend', n: t.ads || 0, ico: 'ad', tone: 'amber', sub: 'Daraz sponsored ads', delta: dl('ads', false) }) : ''}
+      ${fin ? kpiA({ label: 'Rider payments', n: t.rider || 0, ico: 'bike', tone: 'blue', sub: `${L.num(t.parcels)} parcels logged`, delta: dl('rider', false) }) : ''}
+      ${kpiA({ label: 'Products purchased', n: st.cost, ico: 'cart', tone: 'violet', sub: `${st.units} units · ${st.lines} order lines`, delta: stPrev ? { now: st.cost, prev: stPrev.cost } : null })}
+      ${kpiA({ label: 'Delivered', n: st.delivered, fmt: 'int', ico: 'truck', tone: 'good', sub: `of ${st.lines} orders`, delta: stPrev ? { now: st.delivered, prev: stPrev.delivered } : null })}
+      ${kpiA({ label: 'Returned', n: st.returned, fmt: 'int', ico: 'ret', tone: 'bad', sub: `${st.redispatched} re-dispatched · return rate ${pct(st.returnRate)}`, delta: stPrev ? { now: st.returned, prev: stPrev.returned, goodUp: false } : null })}
+      ${kpiA({ label: 'Owed to vendors', n: st.vendorDue, ico: 'money', tone: st.vendorDue ? 'amber' : 'good', sub: `${st.vendorDueLines} unpaid lines` })}
     </div>
 
-    <div class="grid cols-3" style="margin-top:14px">
+    <div class="grid cols-3 stagger" style="margin-top:14px">
       ${fin ? `<div class="card"><h3>Monthly cash flow <small>Daraz receipts vs. what you paid out</small></h3><div class="chart-box"><canvas id="c-cash"></canvas></div></div>` : `<div class="card"><h3>Orders per month</h3><div class="chart-box"><canvas id="c-orders"></canvas></div></div>`}
-      <div class="card"><h3>Order status</h3>
-        <div class="bars">${STATUSES.map((s) => { const n = st.byStatus[s] || 0; return `<div class="bar-row"><span>${pill(s)}</span><div class="bar"><i style="width:${st.lines ? (n / st.lines) * 100 : 0}%"></i></div><span class="num r" style="text-align:right">${n}</span></div>`; }).join('')}
-          <div class="bar-row"><span><span class="pill plain tag">Re-dispatched</span></span><div class="bar"><i style="width:${st.lines ? (st.redispatched / st.lines) * 100 : 0}%"></i></div><span class="num" style="text-align:right">${st.redispatched}</span></div>
+      <div class="card"><h3>Order status <small>${st.lines} orders</small></h3>
+        <div class="donut-wrap"><canvas id="c-status"></canvas><div class="donut-center"><b class="num" data-count="${st.lines}" data-fmt="int">${st.lines}</b><span>orders</span></div></div>
+        <div class="bars" style="margin-top:12px">${STATUSES.map((s) => { const n = st.byStatus[s] || 0; return `<div class="bar-row"><span>${pill(s)}</span><div class="bar"><i class="s-${s}" data-w="${st.lines ? (n / st.lines) * 100 : 0}"></i></div><span class="num" style="text-align:right">${n}</span></div>`; }).join('')}
+          <div class="bar-row"><span><span class="pill plain tag">Re-dispatched</span></span><div class="bar"><i data-w="${st.lines ? (st.redispatched / st.lines) * 100 : 0}"></i></div><span class="num" style="text-align:right">${st.redispatched}</span></div>
         </div>
         ${st.byStatus.Ordered > 0 ? `<p class="hint" style="margin-top:12px">Imported orders start as “Ordered”. Use <b>Orders → select → Set status</b> to mark them Delivered or Returned in bulk.</p>` : ''}
       </div>
     </div>
 
-    <div class="grid cols-2" style="margin-top:14px">
+    <div class="grid cols-2 stagger" style="margin-top:14px">
       <div class="card"><h3>Top products <small>by units purchased</small></h3>
-        <div class="table-wrap" style="border:0"><table><thead><tr><th>Product</th><th class="r">Units</th><th class="r">Spent</th><th class="r">Est. profit</th></tr></thead><tbody>
-        ${econ.slice(0, 8).map((x) => `<tr><td>${esc(x.p.name)}<span class="sub">${esc(x.cat?.name || 'No category')}</span></td><td class="r num">${x.units}</td><td class="r num">${money(x.spent)}</td><td class="r num ${x.estProfit == null ? 'faint' : x.estProfit >= 0 ? 'good' : 'bad'}">${x.estProfit == null ? 'add sale price' : money(x.estProfit)}</td></tr>`).join('') || emptyRow(4)}
-        </tbody></table></div></div>
-      <div class="card"><h3>Needs attention</h3><div class="bars">
-        ${alerts.length ? alerts.map((a, i) => `<div class="alert" style="cursor:pointer" data-alert="${i}"><span class="dot" style="background:var(--${a.c})"></span><div><b>${esc(a.t)}</b><span class="muted">${esc(a.d)}</span></div></div>`).join('') : '<div class="muted">All good — nothing to fix.</div>'}
+        <div class="rank">${econ.slice(0, 8).map((x, i) => `<div class="rank-row">
+          <span class="rank-n">${i + 1}</span>
+          <div class="rank-main"><div class="rank-name">${esc(x.p.name)}</div><div class="bar thin"><i data-w="${(x.units / maxUnits) * 100}"></i></div><div class="faint" style="font-size:12px">${esc(x.cat?.name || 'No category')} · spent ${money(x.spent)}</div></div>
+          <div class="rank-val"><b class="num">${x.units}</b><span class="${x.estProfit == null ? 'faint' : x.estProfit >= 0 ? 'good' : 'bad'}">${x.estProfit == null ? 'no sale price' : money(x.estProfit)}</span></div>
+        </div>`).join('') || '<div class="muted">No orders in this period.</div>'}</div></div>
+      <div class="card"><h3>Needs attention <small>${alerts.length} items</small></h3><div class="bars">
+        ${alerts.length ? alerts.map((a, i) => `<button type="button" class="alert" data-alert="${i}"><span class="dot" style="background:var(--${a.c})"></span><div><b>${esc(a.t)}</b><span class="muted">${esc(a.d)}</span></div><span class="go">→</span></button>`).join('') : `<div class="alert"><span class="dot" style="background:var(--good)"></span><div><b>All good</b><span class="muted">Nothing needs fixing right now.</span></div></div>`}
       </div></div>
     </div>
-    ${fin ? `<div class="card" style="margin-top:14px"><h3>Ad spend vs. orders <small>cost per order</small></h3><div class="chart-box sm"><canvas id="c-ads"></canvas></div></div>` : ''}`;
+    ${fin ? `<div class="card stagger-1" style="margin-top:14px"><h3>Ad spend vs. orders <small>cost per order</small></h3><div class="chart-box sm"><canvas id="c-ads"></canvas></div></div>` : ''}`;
 
   $$('[data-alert]', el).forEach((b) => b.addEventListener('click', () => { const a = alerts[+b.dataset.alert]; L.go(a.go, a.f); }));
+  $('#q-order')?.addEventListener('click', () => orderForm());
+  $('#q-settle')?.addEventListener('click', () => { finTab = 'settle'; finForm(); });
+  $('#q-refresh').addEventListener('click', async () => { await L.loadStoreData(); L.renderView(); L.toast('Data refreshed'); });
+  L.countUp(el); L.growBars(el);
+
   const c = L.chartColors();
+  const grad = (ctx, c1, c2) => { const g = ctx.createLinearGradient(0, 0, 0, 300); g.addColorStop(0, c1); g.addColorStop(1, c2); return g; };
+  const sc = $('#c-status');
+  L.makeChart(sc, {
+    type: 'doughnut',
+    data: { labels: STATUSES, datasets: [{ data: STATUSES.map((s) => st.byStatus[s] || 0), backgroundColor: [c.info, c.accent, c.good, c.bad, '#f97316', c.faint], borderWidth: 0, hoverOffset: 6 }] },
+    options: { maintainAspectRatio: false, cutout: '74%', plugins: { legend: { display: false } }, animation: L.reduceMotion() ? false : { animateRotate: true, duration: 1200 } },
+  });
   if (fin) {
-    L.makeChart($('#c-cash'), {
+    const cv = $('#c-cash'); const ctx = cv.getContext('2d');
+    L.makeChart(cv, {
       type: 'bar',
       data: { labels: ledger.map((r) => monthLabel(r.k)), datasets: [
-        { label: 'Received from Daraz', data: ledger.map((r) => r.received), backgroundColor: c.accent2, borderRadius: 6 },
-        { label: 'Paid out', data: ledger.map((r) => r.costs), backgroundColor: c.accent, borderRadius: 6 },
-        { label: 'Net', type: 'line', data: ledger.map((r) => r.net), borderColor: c.good, backgroundColor: c.good, tension: .35, pointRadius: 3 },
+        { label: 'Received from Daraz', data: ledger.map((r) => r.received), backgroundColor: grad(ctx, 'rgba(34,211,238,.95)', 'rgba(34,211,238,.35)'), borderRadius: 7, maxBarThickness: 26 },
+        { label: 'Paid out', data: ledger.map((r) => r.costs), backgroundColor: grad(ctx, 'rgba(124,92,255,.95)', 'rgba(124,92,255,.35)'), borderRadius: 7, maxBarThickness: 26 },
+        { label: 'Net', type: 'line', data: ledger.map((r) => r.net), borderColor: c.good, backgroundColor: c.good, tension: .4, pointRadius: 3, pointHoverRadius: 6, borderWidth: 2.5 },
       ] },
-      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: (x) => `${x.dataset.label}: ${money(x.raw)}` } } }, scales: { y: { ticks: { callback: (v) => `${v / 1000}k` } }, x: { grid: { display: false } } } },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: (x) => `${x.dataset.label}: ${money(x.raw)}` } } }, scales: { y: { ticks: { callback: (v) => `${v / 1000}k` }, grid: { color: c.grid } }, x: { grid: { display: false } } } },
     });
     const ads = [...S.data.ads].filter((a) => L.inPeriod(a.month)).sort((a, b) => a.month.localeCompare(b.month));
-    L.makeChart($('#c-ads'), {
+    const ac = $('#c-ads'); const actx = ac.getContext('2d');
+    L.makeChart(ac, {
       type: 'bar',
       data: { labels: ads.map((a) => monthLabel(monthKey(a.month))), datasets: [
-        { label: 'Ad spend', data: ads.map((a) => num(a.amount)), backgroundColor: c.accent, borderRadius: 6, yAxisID: 'y' },
-        { label: 'Cost per order', type: 'line', data: ads.map((a) => (num(a.orders) ? num(a.amount) / num(a.orders) : null)), borderColor: c.warn, tension: .3, yAxisID: 'y1' },
+        { label: 'Ad spend', data: ads.map((a) => num(a.amount)), backgroundColor: grad(actx, 'rgba(124,92,255,.9)', 'rgba(124,92,255,.3)'), borderRadius: 7, maxBarThickness: 30, yAxisID: 'y' },
+        { label: 'Cost per order', type: 'line', data: ads.map((a) => (num(a.orders) ? num(a.amount) / num(a.orders) : null)), borderColor: c.warn, backgroundColor: c.warn, tension: .35, borderWidth: 2.5, yAxisID: 'y1' },
       ] },
-      options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { position: 'left' }, y1: { position: 'right', grid: { display: false } }, x: { grid: { display: false } } } },
+      options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: (x) => `${x.dataset.label}: ${money(x.raw)}` } } }, scales: { y: { position: 'left' }, y1: { position: 'right', grid: { display: false } }, x: { grid: { display: false } } } },
     });
   } else {
     const m = groupBy(orders.filter((o) => o.purpose === 'Daraz'), (o) => monthKey(o.order_date));
     const keys = Object.keys(m).sort();
-    L.makeChart($('#c-orders'), { type: 'bar', data: { labels: keys.map(monthLabel), datasets: [{ label: 'Units', data: keys.map((k) => sum(m[k], 'qty')), backgroundColor: c.accent, borderRadius: 6 }] }, options: { maintainAspectRatio: false, plugins: { legend: { display: false } } } });
+    L.makeChart($('#c-orders'), { type: 'bar', data: { labels: keys.map(monthLabel), datasets: [{ label: 'Units', data: keys.map((k) => sum(m[k], 'qty')), backgroundColor: c.accent, borderRadius: 7 }] }, options: { maintainAspectRatio: false, plugins: { legend: { display: false } } } });
   }
 }
 
@@ -559,6 +612,7 @@ function pnl(el) {
     <div class="table-wrap"><table><thead><tr><th>Product</th><th class="r">Units</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th><th class="r">Est. revenue</th><th class="r">Est. profit</th><th class="r">Margin</th></tr></thead><tbody>
       ${econ.map((x) => `<tr><td>${esc(x.p.name)}<span class="sub">${esc(x.cat?.name || '')} · ${x.cat ? num(x.cat.commission_pct) + '%' : ''}</span></td><td class="r num">${x.units}</td><td class="r num">${x.deliveredUnits}</td><td class="r num">${x.returnedUnits}</td><td class="r num">${money(x.spent)}</td><td class="r num">${x.revenue ? money(x.revenue) : '<span class="faint">no sale price</span>'}</td><td class="r num ${x.estProfit == null ? 'faint' : x.estProfit >= 0 ? 'good' : 'bad'}">${x.estProfit == null ? '—' : money(x.estProfit)}</td><td class="r num">${x.estProfit != null && x.revenue ? pct(x.estProfit / x.revenue) : '—'}</td></tr>`).join('') || emptyRow(8)}
     </tbody></table></div>`;
+  L.countUp(el);
   const c = L.chartColors();
   L.makeChart($('#pl-chart'), { type: 'bar', data: { labels: ledger.map((r) => monthLabel(r.k)), datasets: [{ label: 'Net', data: ledger.map((r) => r.net), backgroundColor: ledger.map((r) => (r.net >= 0 ? c.good : c.bad)), borderRadius: 6 }] },
     options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => money(x.raw) } } }, scales: { x: { grid: { display: false } } } } });
@@ -734,7 +788,7 @@ async function adminUsers(body) {
   return data;
 }
 async function usersView(el) {
-  el.innerHTML = '<div class="spinner"></div>';
+  el.innerHTML = `<div class="grid cols-2">${'<div class="card sk" style="height:170px"></div>'.repeat(2)}</div>`;
   const [profiles, members] = await Promise.all([L.fetchAll('profiles', (q) => q.order('created_at')), L.fetchAll('store_members')]);
   if (!el.isConnected || setTab !== 'users') return; // user switched tab while loading
   const mem = groupBy(members, (m) => m.user_id);
@@ -817,8 +871,9 @@ function storesView(el) {
   el.innerHTML = `<div class="toolbar"><button class="btn primary" id="sn">${icon('plus')}New store</button></div>
     <div class="grid cols-2">${S.stores.map((s) => `<div class="card"><h3>${esc(s.name)} ${s.id === S.storeId ? '<span class="pill Delivered">open</span>' : ''}</h3>
       <div class="muted" style="font-size:13px">${esc([s.address, s.phone, s.seller_id && 'Seller ' + s.seller_id].filter(Boolean).join(' · ') || 'No details')}</div>
-      <div class="chip-row" style="margin-top:10px">${s.id !== S.storeId ? `<button class="btn sm" data-sw="${s.id}">Switch to this store</button>` : ''}<button class="btn sm danger" data-sd="${s.id}">${icon('trash')}Delete</button></div></div>`).join('')}</div>`;
+      <div class="chip-row" style="margin-top:10px"><button class="btn sm" data-se="${s.id}">${icon('edit')}Edit name &amp; details</button>${s.id !== S.storeId ? `<button class="btn sm" data-sw="${s.id}">Switch to this store</button>` : ''}<button class="btn sm danger" data-sd="${s.id}">${icon('trash')}Delete</button></div></div>`).join('')}</div>`;
   $('#sn').addEventListener('click', () => storeForm());
+  $$('[data-se]', el).forEach((b) => b.addEventListener('click', () => storeEdit(b.dataset.se)));
   $$('[data-sw]', el).forEach((b) => b.addEventListener('click', async () => { S.storeId = b.dataset.sw; localStorage.setItem('ledger.store', S.storeId); await L.refresh(); }));
   $$('[data-sd]', el).forEach((b) => b.addEventListener('click', async () => {
     const s = S.stores.find((x) => x.id === b.dataset.sd);
@@ -828,6 +883,26 @@ function storesView(el) {
     if (error) return L.toast(L.friendlyError(error), true);
     L.toast('Store deleted'); await L.boot();
   }));
+}
+
+function storeEdit(id) {
+  const st = S.stores.find((x) => x.id === id); if (!st) return;
+  modal({
+    title: 'Edit store',
+    body: `<div class="form-grid">
+      ${field('Store name', inp('name', st.name, 'required maxlength="80"'), 'span2')}
+      ${field('Address', inp('address', st.address), 'span2')}
+      ${field('Phone', inp('phone', st.phone, 'type="tel"'))}
+      ${field('Daraz seller ID', inp('seller_id', st.seller_id))}
+      <p class="hint span2">The name shows in the store switcher, the sidebar and on every screen. Fees are under Settings → Store & fees.</p></div>`,
+    onSave: async (f) => {
+      if (!f.name) { L.toast('Store name is required', true); return false; }
+      const row = { name: f.name, address: f.address || null, phone: f.phone || null, seller_id: f.seller_id || null };
+      const { error } = await L.sb.from('stores').update(row).eq('id', id);
+      if (error) { L.toast(L.friendlyError(error), true); return false; }
+      Object.assign(st, row); L.toast('Store updated'); L.renderShell(); L.renderView();
+    },
+  });
 }
 
 function storeForm() {
@@ -847,5 +922,5 @@ function storeForm() {
   });
 }
 
-window.Views = { dashboard, orders, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm };
+window.Views = { dashboard, orders, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
 })();

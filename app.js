@@ -43,6 +43,17 @@ const ICONS = {
   users: '<path d="M9 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm0-2a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm8 2a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM1 20c0-3.9 3.6-6 8-6s8 2.1 8 6v1H1v-1zm2.2-1h11.6c-.5-1.9-2.8-3-5.8-3s-5.3 1.1-5.8 3zM19 14c2.8.3 4 1.9 4 4.5V20h-4.2a7.6 7.6 0 0 0-1.5-5.7L19 14z"/>',
   sun: '<path d="M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zM11 1h2v3h-2V1zm0 19h2v3h-2v-3zM3.5 4.9l1.4-1.4L7 5.6 5.6 7 3.5 4.9zm13.4 13.4 1.4-1.4 2.1 2.1-1.4 1.4-2.1-2.1zM1 11h3v2H1v-2zm19 0h3v2h-3v-2zM4.9 20.5l-1.4-1.4L5.6 17 7 18.4l-2.1 2.1zM18.3 7l-1.4-1.4L19.1 3.5l1.4 1.4L18.3 7z"/>',
   out: '<path d="M10 3H4v18h6v-2H6V5h4V3zm5.6 4.6L14.2 9l2 2H9v2h7.2l-2 2 1.4 1.4L20 12l-4.4-4.4z"/>',
+  moon: '<path d="M12.3 2a9 9 0 1 0 9.7 11.2A7.5 7.5 0 0 1 12.3 2z"/>',
+  refresh: '<path d="M17.7 6.3A8 8 0 1 0 20 12h-2a6 6 0 1 1-1.8-4.2L13 11h7V4l-2.3 2.3z"/>',
+  up: '<path d="M7 14l5-5 5 5H7z"/>',
+  down: '<path d="M7 10l5 5 5-5H7z"/>',
+  wallet: '<path d="M3 6a3 3 0 0 1 3-3h12v4h1a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a3 3 0 0 1-3-3V6zm2 0a1 1 0 0 0 1 1h10V5H6a1 1 0 0 0-1 1zm0 3v9a1 1 0 0 0 1 1h13v-3h-4a2 2 0 0 1 0-4h4V9H5zm11 5h3v-2h-3v2z"/>',
+  truck: '<path d="M2 5h12v3h4l4 5v5h-2a3 3 0 0 1-6 0H9a3 3 0 0 1-6 0H2V5zm12 5v3h6l-2.4-3H14zM6 17a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm11 0a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/>',
+  ret: '<path d="M10 4 4 10l6 6v-4h5a3 3 0 0 1 0 6h-2v2h2a5 5 0 0 0 0-10h-5V4z"/>',
+  ad: '<path d="M3 10v4h3l5 4V6L6 10H3zm13.5 2A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/>',
+  bike: '<path d="M5 18a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0-8a5 5 0 1 1 0 10A5 5 0 0 1 5 10zm14 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0-8a5 5 0 1 1 0 10 5 5 0 0 1 0-10zM12 5h3l2 5h-2.2l-.8-2-3 4.5L13 15h-2l-1.5-2.5L12 9 11 7h1V5z"/>',
+  cart: '<path d="M3 3h2.4l.6 2H21l-2.5 9H8.2l.5 2H19v2H7.2L4 5H3V3zm5 16a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm10 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z"/>',
+  check: '<path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/>',
   x: '<path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6 6.4 5z"/>',
 };
 const icon = (n) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[n] || ''}</svg>`;
@@ -183,6 +194,27 @@ function periodRange() {
     default: return ['0000-01-01', '9999-12-31'];
   }
 }
+// the equal-length period just before the selected one (for ↑/↓ comparisons)
+function prevPeriodRange() {
+  const p = S.period; const now = new Date();
+  const ym = (y, m) => new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+  const y = now.getFullYear(); const m = now.getMonth();
+  switch (p.key) {
+    case 'this_month': return [ym(y, m - 1), ym(y, m)];
+    case 'last_month': return [ym(y, m - 2), ym(y, m - 1)];
+    case '3m': return [ym(y, m - 5), ym(y, m - 2)];
+    case '6m': return [ym(y, m - 11), ym(y, m - 5)];
+    case 'ytd': return [ym(y - 1, 0), ym(y - 1, m + 1)];
+    case 'custom': {
+      if (!p.from || !p.to) return null;
+      const a = new Date(p.from + 'T00:00:00Z'); const b = new Date(addDay(p.to) + 'T00:00:00Z'); const len = b - a;
+      return [new Date(a - len).toISOString().slice(0, 10), p.from];
+    }
+    default: return null;
+  }
+}
+const inRange = (d, r) => !!d && !!r && d >= r[0] && d < r[1];
+const monthInRange = (k, r) => !!r && `${k}-01` >= r[0].slice(0, 7) + '-01' && `${k}-01` < r[1];
 function addDay(d) { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); }
 const inPeriod = (d) => { if (!d) return false; const [a, b] = periodRange(); return d >= a && d < b; };
 const periodLabel = () => (S.period.key === 'custom' ? `${S.period.from ? dateLabel(S.period.from) : '…'} – ${S.period.to ? dateLabel(S.period.to) : '…'}` : PERIODS.find((x) => x[0] === S.period.key)?.[1] || 'All time');
@@ -304,6 +336,27 @@ function dataAlerts() {
   return out;
 }
 
+// ---------- number animation ----------
+const reduceMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function countUp(root = document) {
+  const els = $$('[data-count]', root);
+  if (reduceMotion()) return;
+  const t0 = performance.now(); const dur = 1100;
+  const ease = (t) => 1 - Math.pow(1 - t, 4);
+  const items = els.map((el) => ({ el, to: +el.dataset.count, fmt: el.dataset.fmt }));
+  const paint = (it, v) => { it.el.textContent = it.fmt === 'money' ? money(v) : it.fmt === 'pct' ? pct(v) : fmt0.format(Math.round(v)); };
+  items.forEach((it) => paint(it, 0));
+  const tick = (now) => {
+    const k = Math.min(1, (now - t0) / dur);
+    items.forEach((it) => paint(it, it.to * ease(k)));
+    if (k < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function growBars(root = document) {
+  requestAnimationFrame(() => requestAnimationFrame(() => $$('[data-w]', root).forEach((b) => (b.style.width = b.dataset.w + '%'))));
+}
+
 // ---------- CSV export ----------
 function downloadCSV(name, rows) {
   if (!rows.length) return toast('Nothing to export', true);
@@ -358,6 +411,10 @@ function chartColors() {
 function makeChart(canvas, cfg) {
   const c = chartColors();
   Chart.defaults.color = c.text; Chart.defaults.borderColor = c.grid; Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  if (!reduceMotion()) Chart.defaults.animation = { duration: 1100, easing: 'easeOutQuart' };
+  Chart.defaults.plugins.tooltip.backgroundColor = 'rgba(15,21,48,.95)';
+  Chart.defaults.plugins.tooltip.padding = 10; Chart.defaults.plugins.tooltip.cornerRadius = 10;
+  Chart.defaults.plugins.legend.labels.usePointStyle = true; Chart.defaults.plugins.legend.labels.boxWidth = 8;
   const ch = new Chart(canvas, cfg); S.charts.push(ch); return ch;
 }
 
@@ -385,20 +442,21 @@ function renderShell() {
         <div style="font-weight:700;color:var(--text)">${esc(S.profile.full_name || S.profile.email)}</div>
         <div>${esc(S.profile.role)}${canFinance() ? '' : ' · no finance access'}</div>
         <div class="chip-row" style="margin-top:10px">
-          <button class="btn sm" data-theme>${icon('sun')}Theme</button>
-          <button class="btn sm" data-logout>${icon('out')}Sign out</button>
+          <button class="btn sm" id="theme-btn" type="button">${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light' : 'Dark'}</button>
+          <button class="btn sm" id="logout-btn" type="button">${icon('out')}Sign out</button>
         </div>
       </div>
     </aside>
     <main class="main">
       <div class="topbar">
         <h2 id="view-title"></h2>
-        <select class="input store-pick" id="store-pick" aria-label="Store">${S.stores.map((s) => `<option value="${s.id}" ${s.id === S.storeId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}${isAdmin() ? '<option value="__new">+ Add store…</option>' : ''}</select>
+        <div class="store-box"><select class="input store-pick" id="store-pick" aria-label="Store">${S.stores.map((s) => `<option value="${s.id}" ${s.id === S.storeId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}${isAdmin() ? '<option value="__new">+ Add store…</option>' : ''}</select>${S.storeId && (isAdmin() || role() === 'manager') ? `<button class="btn icon" id="store-edit" type="button" title="Edit store name &amp; details" aria-label="Edit store">${icon('edit')}</button>` : ''}</div>
         <div class="seg hide-m" id="period-seg">${PERIODS.map(([k, l]) => `<button data-period="${k}" class="${S.period.key === k ? 'on' : ''}">${l}</button>`).join('')}</div>
         <select class="input" id="period-pick" style="width:auto;display:none" aria-label="Period">${PERIODS.map(([k, l]) => `<option value="${k}" ${S.period.key === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <span id="custom-range" class="${S.period.key === 'custom' ? '' : 'hidden'}" style="display:inline-flex;gap:6px">
           <input type="date" class="input" style="width:auto" id="p-from" value="${esc(S.period.from || '')}"><input type="date" class="input" style="width:auto" id="p-to" value="${esc(S.period.to || '')}">
         </span>
+        <button class="btn icon show-m" id="theme-btn-m" type="button" title="Switch theme" aria-label="Switch theme">${icon(S.theme === 'dark' ? 'sun' : 'moon')}</button>
       </div>
       <div class="content" id="view"></div>
     </main>
@@ -406,8 +464,10 @@ function renderShell() {
   </div>`;
   if (matchMedia('(max-width: 900px)').matches) { $('#period-pick').style.display = ''; }
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => (b.dataset.go === 'more' ? openMoreMenu() : go(b.dataset.go))));
-  $('[data-theme]').addEventListener('click', toggleTheme);
-  $('[data-logout]').addEventListener('click', signOut);
+  $('#theme-btn').addEventListener('click', toggleTheme);
+  $('#theme-btn-m').addEventListener('click', toggleTheme);
+  $('#logout-btn').addEventListener('click', signOut);
+  $('#store-edit')?.addEventListener('click', () => window.Views.storeEdit(S.storeId));
   $('#store-pick').addEventListener('change', async (e) => {
     if (e.target.value === '__new') { e.target.value = S.storeId; return window.Views.storeForm(); }
     S.storeId = e.target.value; localStorage.setItem('ledger.store', S.storeId);
@@ -427,18 +487,20 @@ function openMoreMenu() {
     body: `<div class="bars">${items.map(([k, l, i]) => `<button type="button" class="nav-item" data-more="${k}">${icon(i)}${esc(l)}</button>`).join('')}
       <hr style="border:0;border-top:1px solid var(--line);width:100%">
       <div class="muted" style="font-size:13px">${esc(S.profile.full_name || S.profile.email)} · ${esc(S.profile.role)}</div>
-      <div class="chip-row"><button type="button" class="btn sm" data-t>${icon('sun')}Theme</button><button type="button" class="btn sm" data-l>${icon('out')}Sign out</button></div></div>`,
+      <div class="chip-row"><button type="button" class="btn sm" data-t>${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light mode' : 'Dark mode'}</button><button type="button" class="btn sm" data-l>${icon('out')}Sign out</button></div></div>`,
   });
   $$('[data-more]', m.root).forEach((b) => b.addEventListener('click', () => { m.close(); go(b.dataset.more); }));
-  $('[data-t]', m.root).addEventListener('click', toggleTheme);
+  $('[data-t]', m.root).addEventListener('click', (e) => { m.close(); toggleTheme(e); });
   $('[data-l]', m.root).addEventListener('click', () => { m.close(); signOut(); });
 }
 
-function toggleTheme() {
+function toggleTheme(e) {
+  e?.stopPropagation();
   S.theme = S.theme === 'dark' ? 'light' : 'dark';
   localStorage.setItem('ledger.theme', S.theme);
   document.documentElement.dataset.theme = S.theme;
-  renderView();
+  document.querySelector('meta[name=theme-color]')?.setAttribute('content', S.theme === 'dark' ? '#0b1020' : '#f4f6fb');
+  renderShell(); renderView();
 }
 
 function go(view, filters) {
@@ -455,9 +517,10 @@ function renderView() {
   const title = NAV.find((n) => n[0] === S.view)?.[1] || 'Dashboard';
   $('#view-title').textContent = title;
   if (!S.storeId) { el.innerHTML = `<div class="card empty">No store is assigned to your account yet.${isAdmin() ? ' <br><br><button class="btn primary" id="mk">Create your first store</button>' : ' Ask the admin to give you access.'}</div>`; $('#mk')?.addEventListener('click', () => V.storeForm()); return; }
-  if (!S.data) { el.innerHTML = '<div class="boot" style="min-height:40vh"><div class="spinner"></div></div>'; return; }
+  if (!S.data) { el.innerHTML = `<div class="grid kpis">${'<div class="card sk" style="height:118px"></div>'.repeat(8)}</div><div class="grid cols-3" style="margin-top:14px"><div class="card sk" style="height:340px"></div><div class="card sk" style="height:340px"></div></div>`; return; }
   const fn = V[S.view] || V.dashboard;
   if (['finance', 'pnl'].includes(S.view) && !canFinance()) { el.innerHTML = '<div class="card empty">Finance is hidden for your account.</div>'; return; }
+  el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
   fn(el);
 }
 
@@ -558,6 +621,7 @@ window.Ledger = {
   store, settings, DEFAULT_SETTINGS, isAdmin, canFinance, canWrite, canDelete, role, toast, save, remove, friendlyError,
   fetchAll, refresh, loadStoreData, renderView, renderShell, go, periodLabel, inPeriod, monthInPeriod, periodRange,
   darazCalc, orderStats, monthlyLedger, productEconomics, avgRiderPerParcel, dataAlerts, downloadCSV,
+  prevPeriodRange, inRange, monthInRange, countUp, growBars, reduceMotion,
   modal, field, inp, sel, makeChart, chartColors, productName, vendorName, categoryOf, commissionOf, currentCost, indexData, boot,
 };
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else setTimeout(boot, 0);

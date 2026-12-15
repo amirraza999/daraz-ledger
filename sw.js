@@ -1,5 +1,5 @@
 // Offline shell: app files are cached; data always comes live from the database.
-const CACHE = 'ledger-v1';
+const CACHE = 'ledger-v2';
 const SHELL = ['./', 'index.html', 'style.css', 'config.js', 'app.js', 'views.js', 'vendor/supabase.js', 'vendor/chart.umd.js', 'icon.svg', 'manifest.webmanifest'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
