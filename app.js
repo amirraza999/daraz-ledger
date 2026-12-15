@@ -1,0 +1,564 @@
+/* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
+(() => {
+'use strict';
+
+const CFG = window.LEDGER_CONFIG;
+const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+});
+
+// ---------- tiny helpers ----------
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const num = (v) => (v === null || v === undefined || v === '' || isNaN(+v) ? 0 : +v);
+const nOrNull = (v) => (v === null || v === undefined || v === '' || isNaN(+v) ? null : +v);
+const fmt0 = new Intl.NumberFormat('en-PK', { maximumFractionDigits: 0 });
+const fmt2 = new Intl.NumberFormat('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (v, dp = 0) => (v === null || v === undefined || isNaN(v) ? '—' : `${v < 0 ? '−' : ''}${CFG.currency} ${(dp ? fmt2 : fmt0).format(Math.abs(v))}`);
+const pct = (v, dp = 1) => (isFinite(v) ? `${(v * 100).toFixed(dp)}%` : '—');
+const monthKey = (d) => (d ? String(d).slice(0, 7) : '');
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const monthLabel = (k) => (k ? `${MONTHS[+k.slice(5, 7) - 1]} ${k.slice(0, 4)}` : '');
+const dateLabel = (d) => { if (!d) return ''; const [y, m, dd] = d.slice(0, 10).split('-'); return `${+dd} ${MONTHS[+m - 1]} ${y}`; };
+const today = () => new Date().toISOString().slice(0, 10);
+const sum = (arr, f) => arr.reduce((a, x) => a + num(typeof f === 'function' ? f(x) : x[f]), 0);
+const groupBy = (arr, f) => arr.reduce((m, x) => { const k = f(x); (m[k] ||= []).push(x); return m; }, {});
+const debounce = (fn, ms = 200) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+const ICONS = {
+  dash: '<path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/>',
+  orders: '<path d="M7 4V2h10v2h4v18H3V4h4zm0 2H5v14h14V6h-2v2H7V6zm2-2v2h6V4H9zm-1 7h8v2H8v-2zm0 4h6v2H8v-2z"/>',
+  box: '<path d="M21 7.5 12 2 3 7.5v9L12 22l9-5.5v-9zM12 4.3l6.3 3.8L12 11.9 5.7 8.1 12 4.3zM5 9.9l6 3.6v6.1l-6-3.7V9.9zm8 9.7v-6.1l6-3.6v6l-6 3.7z"/>',
+  vendor: '<path d="M4 4h16l1 5a3 3 0 0 1-2 2.8V20H5v-8.2A3 3 0 0 1 3 9l1-5zm2 8v6h4v-4h4v4h4v-6a3 3 0 0 1-2-1 3 3 0 0 1-4 0 3 3 0 0 1-4 0 3 3 0 0 1-2 1z"/>',
+  money: '<path d="M2 6h20v12H2V6zm2 2v8h16V8H4zm8 1.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM5 9h2v2H5V9zm12 4h2v2h-2v-2z"/>',
+  chart: '<path d="M3 3h2v16h16v2H3V3zm4 10h3v4H7v-4zm5-6h3v10h-3V7zm5 3h3v7h-3v-7z"/>',
+  calc: '<path d="M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2v4h12V4H6zm0 6v10h12V10H6zm2 2h2v2H8v-2zm4 0h2v2h-2v-2zm4 0h2v6h-2v-6zm-8 4h2v2H8v-2zm4 0h2v2h-2v-2z"/>',
+  gear: '<path d="M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm-1.7-8h3.4l.5 2.6 1.6.9 2.5-.9 1.7 2.9-2 1.8v1.8l2 1.8-1.7 2.9-2.5-.9-1.6.9-.5 2.6h-3.4l-.5-2.6-1.6-.9-2.5.9-1.7-2.9 2-1.8V9.3l-2-1.8 1.7-2.9 2.5.9 1.6-.9.5-2.6z"/>',
+  more: '<path d="M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h16v2H4v-2z"/>',
+  plus: '<path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7V4z"/>',
+  edit: '<path d="M4 17.2V20h2.8l8.3-8.3-2.8-2.8L4 17.2zM17.7 9.1a1 1 0 0 0 0-1.4l-1.4-1.4a1 1 0 0 0-1.4 0l-1.1 1.1 2.8 2.8 1.1-1.1z"/>',
+  trash: '<path d="M7 4V2h10v2h5v2H2V4h5zM4 7h16l-1 15H5L4 7zm5 3v9h2v-9H9zm4 0v9h2v-9h-2z"/>',
+  dl: '<path d="M11 3h2v9l3.5-3.5 1.4 1.4L12 15.8 6.1 9.9l1.4-1.4L11 12V3zM4 18h16v2H4v-2z"/>',
+  users: '<path d="M9 11a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm0-2a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm8 2a3 3 0 1 1 0-6 3 3 0 0 1 0 6zM1 20c0-3.9 3.6-6 8-6s8 2.1 8 6v1H1v-1zm2.2-1h11.6c-.5-1.9-2.8-3-5.8-3s-5.3 1.1-5.8 3zM19 14c2.8.3 4 1.9 4 4.5V20h-4.2a7.6 7.6 0 0 0-1.5-5.7L19 14z"/>',
+  sun: '<path d="M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10zM11 1h2v3h-2V1zm0 19h2v3h-2v-3zM3.5 4.9l1.4-1.4L7 5.6 5.6 7 3.5 4.9zm13.4 13.4 1.4-1.4 2.1 2.1-1.4 1.4-2.1-2.1zM1 11h3v2H1v-2zm19 0h3v2h-3v-2zM4.9 20.5l-1.4-1.4L5.6 17 7 18.4l-2.1 2.1zM18.3 7l-1.4-1.4L19.1 3.5l1.4 1.4L18.3 7z"/>',
+  out: '<path d="M10 3H4v18h6v-2H6V5h4V3zm5.6 4.6L14.2 9l2 2H9v2h7.2l-2 2 1.4 1.4L20 12l-4.4-4.4z"/>',
+  x: '<path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6 6.4 5z"/>',
+};
+const icon = (n) => `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+
+// ---------- state ----------
+const S = {
+  session: null, profile: null, stores: [], storeId: localStorage.getItem('ledger.store') || null,
+  categories: [], data: null, loading: false,
+  view: 'dashboard', period: JSON.parse(localStorage.getItem('ledger.period') || '{"key":"all"}'),
+  theme: localStorage.getItem('ledger.theme') || 'dark', charts: [],
+};
+document.documentElement.dataset.theme = S.theme;
+
+const store = () => S.stores.find((s) => s.id === S.storeId) || null;
+const settings = () => ({ ...DEFAULT_SETTINGS, ...(store()?.settings || {}) });
+const DEFAULT_SETTINGS = {
+  payment_fee_pct: 2.25, wht_cod_pct: 2, wht_online_pct: 1, tax_on_fees_pct: 15,
+  fbm_shipping_fee: 130, fbm_handling_fee: 0, fbd_pick_pack_fee: 60, fbd_storage_fee: 0, fbd_inbound_fee: 0,
+  packaging_cost: 35, other_fee_pct: 0,
+};
+
+// ---------- permissions (mirror of database rules; the database is the real gatekeeper) ----------
+const role = () => (S.profile?.active ? S.profile.role : null);
+const isAdmin = () => role() === 'admin';
+const canFinance = () => ['admin', 'manager'].includes(role()) || !!S.profile?.perms?.finance;
+const canWrite = (t) => {
+  const r = role();
+  if (r === 'admin' || r === 'manager') return true;
+  if (r === 'staff') return ['orders', 'products', 'vendors', 'vendor_prices'].includes(t) || (['vendor_payments', 'rider_payments', 'ad_spend', 'settlements'].includes(t) && canFinance());
+  return false;
+};
+const canDelete = () => ['admin', 'manager'].includes(role());
+
+// ---------- UI feedback ----------
+function toast(msg, err = false) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (err ? ' err' : '');
+  el.textContent = msg;
+  $('#toast-root').appendChild(el);
+  setTimeout(() => el.remove(), err ? 5000 : 2600);
+}
+
+// ---------- data access ----------
+async function fetchAll(table, build = (q) => q, select = '*') {
+  const out = []; const page = 1000;
+  for (let from = 0; ; from += page) {
+    const { data, error } = await build(sb.from(table).select(select)).range(from, from + page - 1);
+    if (error) throw error;
+    out.push(...data);
+    if (data.length < page) break;
+  }
+  return out;
+}
+
+async function loadStoreData() {
+  if (!S.storeId) { S.data = null; return; }
+  S.loading = true;
+  const sid = S.storeId;
+  const byStore = (q) => q.eq('store_id', sid);
+  const fin = canFinance();
+  const [orders, products, vendors, prices, vpay, rider, ads, settle] = await Promise.all([
+    fetchAll('orders', (q) => byStore(q).order('order_date', { ascending: false }).order('created_at', { ascending: false })),
+    fetchAll('products', (q) => byStore(q).order('name')),
+    fetchAll('vendors', (q) => byStore(q).order('name')),
+    fetchAll('vendor_prices', (q) => byStore(q).order('effective_from', { ascending: false }).order('created_at', { ascending: false })),
+    fin ? fetchAll('vendor_payments', (q) => byStore(q).order('pay_date', { ascending: false })) : [],
+    fin ? fetchAll('rider_payments', (q) => byStore(q).order('pay_date', { ascending: false })) : [],
+    fin ? fetchAll('ad_spend', (q) => byStore(q).order('month', { ascending: false })) : [],
+    fin ? fetchAll('settlements', (q) => byStore(q).order('period_end', { ascending: false })) : [],
+  ]);
+  S.data = { orders, products, vendors, prices, vpay, rider, ads, settle };
+  indexData();
+  S.loading = false;
+}
+
+async function loadCategories() {
+  S.categories = await fetchAll('categories', (q) => q.order('name'));
+}
+
+function indexData() {
+  const D = S.data;
+  D.productById = Object.fromEntries(D.products.map((p) => [p.id, p]));
+  D.vendorById = Object.fromEntries(D.vendors.map((v) => [v.id, v]));
+  D.catById = Object.fromEntries(S.categories.map((c) => [c.id, c]));
+  // latest price per vendor+product, and latest price per product (any vendor)
+  D.curPrice = {}; D.curPriceByProduct = {};
+  for (const p of D.prices) { // already newest first
+    const k = p.vendor_id + '|' + p.product_id;
+    if (!D.curPrice[k]) D.curPrice[k] = p;
+    if (!D.curPriceByProduct[p.product_id]) D.curPriceByProduct[p.product_id] = p;
+  }
+}
+
+const productName = (id) => S.data?.productById[id]?.name || '(deleted product)';
+const vendorName = (id) => S.data?.vendorById[id]?.name || '—';
+const categoryOf = (p) => (p ? S.data.catById[p.category_id] : null);
+const commissionOf = (p) => num(categoryOf(p)?.commission_pct ?? 10) / 100;
+const currentCost = (productId, vendorId) =>
+  (vendorId && S.data.curPrice[vendorId + '|' + productId]?.price) ?? S.data.curPriceByProduct[productId]?.price ?? null;
+
+async function save(table, row, id) {
+  const q = id ? sb.from(table).update(row).eq('id', id) : sb.from(table).insert(row);
+  const { error } = await q;
+  if (error) { toast(friendlyError(error), true); return false; }
+  toast(id ? 'Saved' : 'Added');
+  return true;
+}
+async function remove(table, id, what = 'this record') {
+  if (!confirm(`Delete ${what}? This cannot be undone.`)) return false;
+  const { error } = await sb.from(table).delete().eq('id', id);
+  if (error) { toast(friendlyError(error), true); return false; }
+  toast('Deleted');
+  return true;
+}
+function friendlyError(e) {
+  const m = e?.message || String(e);
+  if (/row-level security|permission denied/i.test(m)) return 'Your account does not have permission for this. Ask the admin.';
+  if (/duplicate key/i.test(m)) return 'That name already exists.';
+  return m;
+}
+
+// ---------- period filter ----------
+const PERIODS = [
+  ['all', 'All time'], ['this_month', 'This month'], ['last_month', 'Last month'],
+  ['3m', 'Last 3 months'], ['6m', 'Last 6 months'], ['ytd', 'This year'], ['custom', 'Custom'],
+];
+function periodRange() {
+  const p = S.period; const now = new Date();
+  const ym = (y, m) => new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10);
+  const y = now.getFullYear(); const m = now.getMonth();
+  switch (p.key) {
+    case 'this_month': return [ym(y, m), ym(y, m + 1)];
+    case 'last_month': return [ym(y, m - 1), ym(y, m)];
+    case '3m': return [ym(y, m - 2), ym(y, m + 1)];
+    case '6m': return [ym(y, m - 5), ym(y, m + 1)];
+    case 'ytd': return [ym(y, 0), ym(y + 1, 0)];
+    case 'custom': return [p.from || '0000-01-01', p.to ? addDay(p.to) : '9999-12-31'];
+    default: return ['0000-01-01', '9999-12-31'];
+  }
+}
+function addDay(d) { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); }
+const inPeriod = (d) => { if (!d) return false; const [a, b] = periodRange(); return d >= a && d < b; };
+const periodLabel = () => (S.period.key === 'custom' ? `${S.period.from ? dateLabel(S.period.from) : '…'} – ${S.period.to ? dateLabel(S.period.to) : '…'}` : PERIODS.find((x) => x[0] === S.period.key)?.[1] || 'All time');
+
+// ---------- Daraz fee calculator (FBM / FBD) ----------
+/**
+ * price: customer price on Daraz; cost: vendor cost per unit.
+ * o: { commission (0-1), mode 'FBM'|'FBD', payment 'COD'|'Online', settings, adPerOrder, riderPerParcel }
+ */
+function darazCalc(price, cost, o) {
+  const st = o.settings; price = num(price); cost = num(cost);
+  const commission = price * o.commission;
+  const paymentFee = price * num(st.payment_fee_pct) / 100;
+  const otherFee = price * num(st.other_fee_pct) / 100;
+  const logistics = o.mode === 'FBD'
+    ? num(st.fbd_pick_pack_fee) + num(st.fbd_storage_fee) + num(st.fbd_inbound_fee)
+    : num(st.fbm_shipping_fee) + num(st.fbm_handling_fee);
+  const feesBeforeTax = commission + paymentFee + otherFee + logistics;
+  const taxOnFees = feesBeforeTax * num(st.tax_on_fees_pct) / 100;
+  const whtPct = (o.payment === 'Online' ? num(st.wht_online_pct) : num(st.wht_cod_pct)) / 100;
+  const wht = price * whtPct;
+  const payout = price - feesBeforeTax - taxOnFees - wht;
+  const packaging = o.mode === 'FBM' ? num(st.packaging_cost) : 0;
+  const rider = o.mode === 'FBM' ? num(o.riderPerParcel) : 0;
+  const ad = num(o.adPerOrder);
+  const profit = payout - cost - packaging - rider - ad;
+  // break-even sale price
+  const varRate = (o.commission + num(st.payment_fee_pct) / 100 + num(st.other_fee_pct) / 100) * (1 + num(st.tax_on_fees_pct) / 100) + whtPct;
+  const fixed = logistics * (1 + num(st.tax_on_fees_pct) / 100) + packaging + rider + ad;
+  const breakEven = varRate < 1 ? (cost + fixed) / (1 - varRate) : NaN;
+  return { price, cost, commission, paymentFee, otherFee, logistics, taxOnFees, wht, payout, packaging, rider, ad, profit,
+    margin: price ? profit / price : NaN, roi: cost ? profit / cost : NaN, breakEven, totalDarazDeductions: feesBeforeTax + taxOnFees + wht };
+}
+
+// ---------- analytics ----------
+const RETURN_STATUSES = ['Returned'];
+function orderStats(orders) {
+  const daraz = orders.filter((o) => o.purpose === 'Daraz');
+  const by = (s) => daraz.filter((o) => o.status === s);
+  const active = daraz.filter((o) => o.status !== 'Cancelled');
+  const delivered = by('Delivered');
+  const returned = by('Returned');
+  const redispatched = daraz.filter((o) => o.redispatched);
+  return {
+    lines: daraz.length,
+    units: sum(daraz, 'qty'),
+    cost: sum(daraz, (o) => num(o.unit_cost) * o.qty),
+    personalCost: sum(orders.filter((o) => o.purpose === 'Personal'), (o) => num(o.unit_cost) * o.qty),
+    byStatus: Object.fromEntries(['Ordered', 'Shipped', 'Delivered', 'Returned', 'Damaged', 'Cancelled'].map((s) => [s, by(s).length])),
+    delivered: delivered.length, returned: returned.length, redispatched: redispatched.length,
+    returnRate: active.length ? (returned.length + redispatched.filter((o) => o.status !== 'Returned').length) / active.length : NaN,
+    missingCost: daraz.filter((o) => o.unit_cost === null).length,
+    vendorDue: sum(orders.filter((o) => o.vendor_paid === 'Pending'), (o) => num(o.unit_cost) * o.qty),
+    vendorDueLines: orders.filter((o) => o.vendor_paid === 'Pending').length,
+  };
+}
+
+function monthlyLedger() {
+  const D = S.data; const m = {};
+  const row = (k) => (m[k] ||= { k, received: 0, statements: 0, supplier: 0, packaging: 0, otherVendor: 0, rider: 0, parcels: 0, ads: 0, adOrders: 0, cogs: 0, units: 0, lines: 0 });
+  for (const s of D.settle) { const r = row(monthKey(s.period_end)); r.received += num(s.amount); r.statements++; }
+  for (const p of D.vpay) {
+    const r = row(monthKey(p.pay_date)); const kind = D.vendorById[p.vendor_id]?.kind || 'Supplier';
+    if (kind === 'Packaging') r.packaging += num(p.amount); else if (kind === 'Other') r.otherVendor += num(p.amount); else r.supplier += num(p.amount);
+  }
+  for (const p of D.rider) { const r = row(monthKey(p.pay_date)); r.rider += num(p.amount); r.parcels += num(p.parcels); }
+  for (const a of D.ads) { const r = row(monthKey(a.month)); r.ads += num(a.amount); r.adOrders += num(a.orders); }
+  for (const o of D.orders) {
+    if (o.purpose !== 'Daraz') continue;
+    const r = row(monthKey(o.order_date)); r.cogs += num(o.unit_cost) * o.qty; r.units += o.qty; r.lines++;
+  }
+  return Object.values(m).map((r) => ({ ...r, costs: r.supplier + r.packaging + r.otherVendor + r.rider + r.ads, net: r.received - (r.supplier + r.packaging + r.otherVendor + r.rider + r.ads) }))
+    .sort((a, b) => a.k.localeCompare(b.k));
+}
+const monthInPeriod = (k) => { const [a, b] = periodRange(); return `${k}-01` >= a.slice(0, 7) + '-01' && `${k}-01` < b; };
+
+function productEconomics(orders) {
+  const D = S.data; const st = settings();
+  const avgRider = avgRiderPerParcel();
+  const lines = groupBy(orders.filter((o) => o.purpose === 'Daraz' && o.product_id), (o) => o.product_id);
+  return D.products.map((p) => {
+    const os = lines[p.id] || [];
+    const cost = currentCost(p.id);
+    const calcFbm = p.sale_price ? darazCalc(p.sale_price, cost, { commission: commissionOf(p), mode: 'FBM', payment: 'COD', settings: st, riderPerParcel: avgRider }) : null;
+    const calcFbd = p.sale_price ? darazCalc(p.sale_price, cost, { commission: commissionOf(p), mode: 'FBD', payment: 'COD', settings: st }) : null;
+    const calcSel = p.fulfilment === 'FBD' ? calcFbd : calcFbm;
+    const units = sum(os, 'qty');
+    const deliveredUnits = sum(os.filter((o) => o.status === 'Delivered'), 'qty');
+    const returnedUnits = sum(os.filter((o) => o.status === 'Returned' || o.redispatched), 'qty');
+    const spent = sum(os, (o) => num(o.unit_cost) * o.qty);
+    const revenue = sum(os, (o) => num(o.sale_price ?? p.sale_price) * o.qty);
+    const estProfit = calcSel ? sum(os, (o) => {
+      const c = darazCalc(o.sale_price ?? p.sale_price, o.unit_cost ?? cost, { commission: commissionOf(p), mode: p.fulfilment, payment: 'COD', settings: st, riderPerParcel: avgRider });
+      return c.profit * o.qty;
+    }) : null;
+    return { p, cat: categoryOf(p), cost, calcFbm, calcFbd, calcSel, units, deliveredUnits, returnedUnits, lines: os.length, spent, revenue, estProfit };
+  });
+}
+function avgRiderPerParcel() {
+  const rows = (S.data?.rider || []).filter((r) => num(r.parcels) > 0);
+  const parcels = sum(rows, 'parcels');
+  return parcels ? sum(rows, 'amount') / parcels : 0;
+}
+
+function dataAlerts() {
+  const D = S.data; const out = [];
+  const miss = D.orders.filter((o) => o.purpose === 'Daraz' && o.unit_cost === null);
+  if (miss.length) out.push({ c: 'warn', t: `${miss.length} orders have no purchase cost`, d: 'Profit for these lines is understated. Open Orders → filter "Missing cost".', go: 'orders', f: { missing: true } });
+  const noSale = D.products.filter((p) => p.active && !p.sale_price);
+  if (noSale.length) out.push({ c: 'info', t: `${noSale.length} products have no Daraz sale price`, d: 'Add sale prices in Products to unlock per-product profit and the FBM/FBD comparison.', go: 'products' });
+  const noCost = D.products.filter((p) => p.active && currentCost(p.id) == null);
+  if (noCost.length) out.push({ c: 'info', t: `${noCost.length} products have no vendor price`, d: 'Add a vendor price so new orders auto-fill their cost.', go: 'products' });
+  const flagged = [...D.settle, ...D.vpay, ...D.rider].filter((r) => /duplicate|verify/i.test(r.notes || ''));
+  if (canFinance() && flagged.length) out.push({ c: 'bad', t: `${flagged.length} finance entries need checking`, d: 'Possible duplicates or undated entries found while importing your sheet.', go: 'finance' });
+  const st = orderStats(D.orders);
+  if (st.vendorDue > 0) out.push({ c: 'warn', t: `${money(st.vendorDue)} owed to vendors`, d: `${st.vendorDueLines} order lines are marked "Pending" vendor payment.`, go: 'vendors' });
+  const old = D.orders.filter((o) => o.purpose === 'Daraz' && ['Ordered', 'Shipped'].includes(o.status) && (Date.now() - new Date(o.order_date)) / 864e5 > 14);
+  if (old.length) out.push({ c: 'info', t: `${old.length} orders older than 14 days are still "Ordered/Shipped"`, d: 'Update them to Delivered or Returned so your delivery and return rates are accurate.', go: 'orders', f: { stale: true } });
+  return out;
+}
+
+// ---------- CSV export ----------
+function downloadCSV(name, rows) {
+  if (!rows.length) return toast('Nothing to export', true);
+  const cols = Object.keys(rows[0]);
+  const csv = [cols.join(','), ...rows.map((r) => cols.map((c) => { const v = r[c] ?? ''; return /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v; }).join(','))].join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
+  a.download = `${name}-${today()}.csv`; a.click();
+}
+
+// ---------- modal ----------
+function modal({ title, body, onSave, saveText = 'Save', extraLeft = '', wide = false }) {
+  const root = $('#modal-root');
+  root.innerHTML = `<div class="modal-back"><div class="modal" role="dialog" aria-modal="true" ${wide ? 'style="max-width:860px"' : ''}>
+    <header><h3>${esc(title)}</h3><button class="btn icon ghost" data-close aria-label="Close">${icon('x')}</button></header>
+    <form class="body" novalidate>${body}</form>
+    <footer>${extraLeft ? `<div class="left">${extraLeft}</div>` : ''}<button class="btn" data-close type="button">Cancel</button>${onSave ? `<button class="btn primary" data-save type="button">${esc(saveText)}</button>` : ''}</footer>
+  </div></div>`;
+  const close = () => { root.innerHTML = ''; document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  $$('[data-close]', root).forEach((b) => b.addEventListener('click', close));
+  $('.modal-back', root).addEventListener('mousedown', (e) => { if (e.target.classList.contains('modal-back')) close(); });
+  const form = $('form', root);
+  const doSave = async () => {
+    const btn = $('[data-save]', root); btn.disabled = true;
+    try { const ok = await onSave(formData(form), form); if (ok !== false) close(); } finally { btn.disabled = false; }
+  };
+  if (onSave) { $('[data-save]', root).addEventListener('click', doSave); form.addEventListener('submit', (e) => { e.preventDefault(); doSave(); }); }
+  setTimeout(() => $('input,select,textarea', form)?.focus(), 30);
+  return { root, form, close };
+}
+function formData(form) {
+  const o = {};
+  for (const el of form.elements) {
+    if (!el.name) continue;
+    if (el.type === 'checkbox') o[el.name] = el.checked;
+    else o[el.name] = el.value.trim();
+  }
+  return o;
+}
+const field = (label, input, cls = '') => `<label class="field ${cls}">${esc(label)}${input}</label>`;
+const inp = (name, value = '', attrs = '') => `<input class="input" name="${name}" value="${esc(value ?? '')}" ${attrs}>`;
+const sel = (name, options, value, attrs = '') => `<select class="input" name="${name}" ${attrs}>${options.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(value ?? '') ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+
+// ---------- charts ----------
+function destroyCharts() { S.charts.forEach((c) => c.destroy()); S.charts = []; }
+function chartColors() {
+  const cs = getComputedStyle(document.documentElement);
+  return { text: cs.getPropertyValue('--muted').trim(), grid: cs.getPropertyValue('--line').trim(), accent: '#7c5cff', accent2: '#22d3ee', good: '#34d399', bad: '#fb7185', warn: '#fbbf24', info: '#60a5fa', faint: cs.getPropertyValue('--faint').trim() };
+}
+function makeChart(canvas, cfg) {
+  const c = chartColors();
+  Chart.defaults.color = c.text; Chart.defaults.borderColor = c.grid; Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  const ch = new Chart(canvas, cfg); S.charts.push(ch); return ch;
+}
+
+// ---------- layout ----------
+const NAV = [
+  ['dashboard', 'Dashboard', 'dash'],
+  ['orders', 'Orders', 'orders'],
+  ['products', 'Products', 'box'],
+  ['vendors', 'Vendors', 'vendor'],
+  ['finance', 'Finance', 'money', () => canFinance()],
+  ['pnl', 'Profit & Loss', 'chart', () => canFinance()],
+  ['calculator', 'FBM / FBD Calculator', 'calc'],
+  ['settings', 'Settings', 'gear'],
+];
+const MOBILE_NAV = [['dashboard', 'Home', 'dash'], ['orders', 'Orders', 'orders'], ['products', 'Products', 'box'], ['calculator', 'Calculator', 'calc'], ['more', 'More', 'more']];
+
+function renderShell() {
+  const st = store();
+  const navItems = NAV.filter((n) => !n[3] || n[3]());
+  $('#app').innerHTML = `<div class="shell">
+    <aside class="side">
+      <div class="brand"><div class="logo">D</div><div>Daraz Ledger<div class="faint" style="font-size:12px;font-weight:600">${esc(st?.name || 'No store')}</div></div></div>
+      <nav>${navItems.map(([k, l, i]) => `<button class="nav-item ${S.view === k ? 'on' : ''}" data-go="${k}">${icon(i)}${esc(l)}</button>`).join('')}</nav>
+      <div class="side-foot">
+        <div style="font-weight:700;color:var(--text)">${esc(S.profile.full_name || S.profile.email)}</div>
+        <div>${esc(S.profile.role)}${canFinance() ? '' : ' · no finance access'}</div>
+        <div class="chip-row" style="margin-top:10px">
+          <button class="btn sm" data-theme>${icon('sun')}Theme</button>
+          <button class="btn sm" data-logout>${icon('out')}Sign out</button>
+        </div>
+      </div>
+    </aside>
+    <main class="main">
+      <div class="topbar">
+        <h2 id="view-title"></h2>
+        <select class="input store-pick" id="store-pick" aria-label="Store">${S.stores.map((s) => `<option value="${s.id}" ${s.id === S.storeId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}${isAdmin() ? '<option value="__new">+ Add store…</option>' : ''}</select>
+        <div class="seg hide-m" id="period-seg">${PERIODS.map(([k, l]) => `<button data-period="${k}" class="${S.period.key === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <select class="input" id="period-pick" style="width:auto;display:none" aria-label="Period">${PERIODS.map(([k, l]) => `<option value="${k}" ${S.period.key === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <span id="custom-range" class="${S.period.key === 'custom' ? '' : 'hidden'}" style="display:inline-flex;gap:6px">
+          <input type="date" class="input" style="width:auto" id="p-from" value="${esc(S.period.from || '')}"><input type="date" class="input" style="width:auto" id="p-to" value="${esc(S.period.to || '')}">
+        </span>
+      </div>
+      <div class="content" id="view"></div>
+    </main>
+    <nav class="bottom-nav">${MOBILE_NAV.map(([k, l, i]) => `<button data-go="${k}" class="${S.view === k || (k === 'more' && !MOBILE_NAV.some((m) => m[0] === S.view)) ? 'on' : ''}">${icon(i)}${l}</button>`).join('')}</nav>
+  </div>`;
+  if (matchMedia('(max-width: 900px)').matches) { $('#period-pick').style.display = ''; }
+  $$('[data-go]').forEach((b) => b.addEventListener('click', () => (b.dataset.go === 'more' ? openMoreMenu() : go(b.dataset.go))));
+  $('[data-theme]').addEventListener('click', toggleTheme);
+  $('[data-logout]').addEventListener('click', signOut);
+  $('#store-pick').addEventListener('change', async (e) => {
+    if (e.target.value === '__new') { e.target.value = S.storeId; return window.Views.storeForm(); }
+    S.storeId = e.target.value; localStorage.setItem('ledger.store', S.storeId);
+    await refresh();
+  });
+  const setPeriod = (k) => { S.period = { ...S.period, key: k }; localStorage.setItem('ledger.period', JSON.stringify(S.period)); renderShell(); renderView(); };
+  $$('[data-period]').forEach((b) => b.addEventListener('click', () => setPeriod(b.dataset.period)));
+  $('#period-pick').addEventListener('change', (e) => setPeriod(e.target.value));
+  const setCustom = () => { S.period = { key: 'custom', from: $('#p-from').value, to: $('#p-to').value }; localStorage.setItem('ledger.period', JSON.stringify(S.period)); renderView(); };
+  $('#p-from').addEventListener('change', setCustom); $('#p-to').addEventListener('change', setCustom);
+}
+
+function openMoreMenu() {
+  const items = NAV.filter((n) => (!n[3] || n[3]()) && !MOBILE_NAV.some((m) => m[0] === n[0]));
+  const m = modal({
+    title: 'More',
+    body: `<div class="bars">${items.map(([k, l, i]) => `<button type="button" class="nav-item" data-more="${k}">${icon(i)}${esc(l)}</button>`).join('')}
+      <hr style="border:0;border-top:1px solid var(--line);width:100%">
+      <div class="muted" style="font-size:13px">${esc(S.profile.full_name || S.profile.email)} · ${esc(S.profile.role)}</div>
+      <div class="chip-row"><button type="button" class="btn sm" data-t>${icon('sun')}Theme</button><button type="button" class="btn sm" data-l>${icon('out')}Sign out</button></div></div>`,
+  });
+  $$('[data-more]', m.root).forEach((b) => b.addEventListener('click', () => { m.close(); go(b.dataset.more); }));
+  $('[data-t]', m.root).addEventListener('click', toggleTheme);
+  $('[data-l]', m.root).addEventListener('click', () => { m.close(); signOut(); });
+}
+
+function toggleTheme() {
+  S.theme = S.theme === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('ledger.theme', S.theme);
+  document.documentElement.dataset.theme = S.theme;
+  renderView();
+}
+
+function go(view, filters) {
+  S.view = view; S.viewFilters = filters || null;
+  location.hash = '#/' + view;
+  renderShell(); renderView();
+  window.scrollTo(0, 0);
+}
+
+function renderView() {
+  destroyCharts();
+  const V = window.Views;
+  const el = $('#view');
+  const title = NAV.find((n) => n[0] === S.view)?.[1] || 'Dashboard';
+  $('#view-title').textContent = title;
+  if (!S.storeId) { el.innerHTML = `<div class="card empty">No store is assigned to your account yet.${isAdmin() ? ' <br><br><button class="btn primary" id="mk">Create your first store</button>' : ' Ask the admin to give you access.'}</div>`; $('#mk')?.addEventListener('click', () => V.storeForm()); return; }
+  if (!S.data) { el.innerHTML = '<div class="boot" style="min-height:40vh"><div class="spinner"></div></div>'; return; }
+  const fn = V[S.view] || V.dashboard;
+  if (['finance', 'pnl'].includes(S.view) && !canFinance()) { el.innerHTML = '<div class="card empty">Finance is hidden for your account.</div>'; return; }
+  fn(el);
+}
+
+async function refresh() {
+  S.data = null; renderShell(); renderView();
+  try { await loadCategories(); await loadStoreData(); } catch (e) { toast(friendlyError(e), true); }
+  renderView();
+}
+
+// ---------- auth ----------
+function renderAuth(mode = 'in', msg = '') {
+  $('#app').innerHTML = `<div class="auth"><div class="auth-card">
+    <div class="brand"><div class="logo">D</div>Daraz Ledger</div>
+    <h1>${mode === 'in' ? 'Welcome back' : 'Create your account'}</h1>
+    <p>${mode === 'in' ? 'Sign in to your store ledger.' : 'New accounts need the admin’s approval before they can see data.'}</p>
+    <div class="tabs-inline"><button class="${mode === 'in' ? 'on' : ''}" data-m="in">Sign in</button><button class="${mode === 'up' ? 'on' : ''}" data-m="up">Sign up</button></div>
+    <form id="auth-form" class="grid" style="gap:12px">
+      ${mode === 'up' ? field('Full name', inp('full_name', '', 'required autocomplete="name"')) : ''}
+      ${field('Email', inp('email', '', 'type="email" required autocomplete="email"'))}
+      ${field('Password', inp('password', '', `type="password" required minlength="6" autocomplete="${mode === 'in' ? 'current-password' : 'new-password'}"`))}
+      <button class="btn primary" style="height:44px">${mode === 'in' ? 'Sign in' : 'Create account'}</button>
+      ${mode === 'in' ? '<button type="button" class="btn ghost sm" id="forgot">Forgot password?</button>' : ''}
+      <div id="auth-msg" class="hint" style="font-size:13px">${esc(msg)}</div>
+    </form></div></div>`;
+  $$('[data-m]').forEach((b) => b.addEventListener('click', () => renderAuth(b.dataset.m)));
+  $('#forgot')?.addEventListener('click', async () => {
+    const email = $('[name=email]').value.trim();
+    if (!email) return ($('#auth-msg').textContent = 'Type your email first.');
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    $('#auth-msg').textContent = error ? error.message : 'Check your email for a reset link.';
+  });
+  $('#auth-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = formData(e.target); const btn = $('button.primary', e.target); btn.disabled = true;
+    $('#auth-msg').textContent = '';
+    try {
+      if (mode === 'in') {
+        const { error } = await sb.auth.signInWithPassword({ email: f.email, password: f.password });
+        if (error) throw error;
+      } else {
+        const { data, error } = await sb.auth.signUp({ email: f.email, password: f.password, options: { data: { full_name: f.full_name }, emailRedirectTo: location.origin + location.pathname } });
+        if (error) throw error;
+        if (!data.session) renderAuth('in', 'Account created. Confirm the link we emailed you, then sign in.');
+      }
+    } catch (err) { $('#auth-msg').textContent = err.message; $('#auth-msg').className = 'hint bad'; btn.disabled = false; }
+  });
+}
+
+function renderPending() {
+  $('#app').innerHTML = `<div class="auth"><div class="auth-card">
+    <div class="brand"><div class="logo">D</div>Daraz Ledger</div>
+    <h1>Waiting for approval</h1>
+    <p>You’re signed in as <b>${esc(S.profile?.email || S.session.user.email)}</b>. The admin needs to activate your account and give you access to a store.</p>
+    <div class="chip-row"><button class="btn primary" id="re">Check again</button><button class="btn" id="so">Sign out</button></div>
+  </div></div>`;
+  $('#re').addEventListener('click', boot);
+  $('#so').addEventListener('click', signOut);
+}
+
+async function signOut() { await sb.auth.signOut(); S.profile = null; S.data = null; renderAuth(); }
+
+async function boot() {
+  const { data: { session } } = await sb.auth.getSession();
+  S.session = session;
+  if (!session) return renderAuth();
+  const { data: prof, error } = await sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+  if (error) { toast(error.message, true); return renderAuth(); }
+  S.profile = prof;
+  if (!prof || !prof.active) return renderPending();
+  const { data: stores, error: e2 } = await sb.from('stores').select('*').order('name');
+  if (e2) toast(e2.message, true);
+  S.stores = stores || [];
+  if (!S.stores.some((s) => s.id === S.storeId)) S.storeId = S.stores[0]?.id || null;
+  if (S.storeId) localStorage.setItem('ledger.store', S.storeId);
+  const h = location.hash.replace('#/', '');
+  if (NAV.some((n) => n[0] === h)) S.view = h;
+  await refresh();
+}
+
+let lastUser = null;
+sb.auth.onAuthStateChange((evt, session) => {
+  const uid = session?.user?.id || null;
+  if (evt === 'PASSWORD_RECOVERY') {
+    const pw = prompt('Enter a new password (at least 6 characters):');
+    if (pw) sb.auth.updateUser({ password: pw }).then(({ error }) => toast(error ? error.message : 'Password updated', !!error));
+  }
+  if (uid !== lastUser) { lastUser = uid; if (evt !== 'INITIAL_SESSION') boot(); }
+});
+window.addEventListener('hashchange', () => {
+  const h = location.hash.replace('#/', '');
+  if (S.profile?.active && h && h !== S.view && NAV.some((n) => n[0] === h)) { S.view = h; renderShell(); renderView(); }
+});
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// expose for views.js
+window.Ledger = {
+  sb, S, $, $$, esc, num, nOrNull, money, pct, monthKey, monthLabel, dateLabel, today, sum, groupBy, debounce, icon,
+  store, settings, DEFAULT_SETTINGS, isAdmin, canFinance, canWrite, canDelete, role, toast, save, remove, friendlyError,
+  fetchAll, refresh, loadStoreData, renderView, renderShell, go, periodLabel, inPeriod, monthInPeriod, periodRange,
+  darazCalc, orderStats, monthlyLedger, productEconomics, avgRiderPerParcel, dataAlerts, downloadCSV,
+  modal, field, inp, sel, makeChart, chartColors, productName, vendorName, categoryOf, commissionOf, currentCost, indexData, boot,
+};
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else setTimeout(boot, 0);
+})();

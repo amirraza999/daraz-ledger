@@ -1,0 +1,851 @@
+/* Daraz Ledger – screens */
+(() => {
+'use strict';
+const L = window.Ledger;
+const { S, $, $$, esc, num, nOrNull, money, pct, monthKey, monthLabel, dateLabel, today, sum, groupBy, icon, modal, field, inp, sel } = L;
+
+const STATUSES = ['Ordered', 'Shipped', 'Delivered', 'Returned', 'Damaged', 'Cancelled'];
+const pill = (s) => `<span class="pill ${esc(s)}">${esc(s)}</span>`;
+const editBtn = (attr) => `<button class="btn sm icon" ${attr} title="Edit" aria-label="Edit">${icon('edit')}</button>`;
+
+function kpi(label, value, sub = '', cls = '') {
+  return `<div class="card kpi ${cls}"><div class="label">${esc(label)}</div><div class="value num">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
+}
+function emptyRow(cols, text = 'Nothing here for this period.') { return `<tr><td colspan="${cols}" class="empty">${esc(text)}</td></tr>`; }
+
+// =========================================================== DASHBOARD
+function dashboard(el) {
+  const D = S.data; const fin = L.canFinance();
+  const orders = D.orders.filter((o) => L.inPeriod(o.order_date));
+  const st = L.orderStats(orders);
+  const ledger = fin ? L.monthlyLedger().filter((r) => L.monthInPeriod(r.k)) : [];
+  const t = ledger.reduce((a, r) => { for (const k of ['received', 'supplier', 'packaging', 'otherVendor', 'rider', 'ads', 'costs', 'net', 'parcels']) a[k] = (a[k] || 0) + r[k]; return a; }, {});
+  const alerts = L.dataAlerts();
+  const econ = L.productEconomics(orders).filter((x) => x.units > 0).sort((a, b) => b.units - a.units);
+
+  el.innerHTML = `
+    <div class="muted" style="margin:-4px 0 14px;font-size:13px">${esc(L.store().name)} · ${esc(L.periodLabel())}</div>
+    <div class="grid kpis">
+      ${fin ? kpi('Net cash profit', `<span class="${t.net >= 0 ? 'good' : 'bad'}">${money(t.net || 0)}</span>`, 'Daraz receipts − vendors − rider − ads', 'hero') : ''}
+      ${fin ? kpi('Received from Daraz', money(t.received || 0), `${sum(ledger, 'statements')} statements`) : ''}
+      ${fin ? kpi('Paid to vendors', money((t.supplier || 0) + (t.packaging || 0) + (t.otherVendor || 0)), `incl. ${money(t.packaging || 0)} packaging`) : ''}
+      ${fin ? kpi('Ad spend', money(t.ads || 0)) : ''}
+      ${fin ? kpi('Rider payments', money(t.rider || 0), `${L.num(t.parcels)} parcels logged`) : ''}
+      ${kpi('Products purchased', money(st.cost), `${st.units} units · ${st.lines} order lines`)}
+      ${kpi('Delivered', st.delivered, `of ${st.lines} orders`)}
+      ${kpi('Returned', st.returned, `${st.redispatched} re-dispatched · return rate ${pct(st.returnRate)}`)}
+      ${kpi('Owed to vendors', `<span class="${st.vendorDue ? 'warn' : ''}">${money(st.vendorDue)}</span>`, `${st.vendorDueLines} unpaid lines`)}
+    </div>
+
+    <div class="grid cols-3" style="margin-top:14px">
+      ${fin ? `<div class="card"><h3>Monthly cash flow <small>Daraz receipts vs. what you paid out</small></h3><div class="chart-box"><canvas id="c-cash"></canvas></div></div>` : `<div class="card"><h3>Orders per month</h3><div class="chart-box"><canvas id="c-orders"></canvas></div></div>`}
+      <div class="card"><h3>Order status</h3>
+        <div class="bars">${STATUSES.map((s) => { const n = st.byStatus[s] || 0; return `<div class="bar-row"><span>${pill(s)}</span><div class="bar"><i style="width:${st.lines ? (n / st.lines) * 100 : 0}%"></i></div><span class="num r" style="text-align:right">${n}</span></div>`; }).join('')}
+          <div class="bar-row"><span><span class="pill plain tag">Re-dispatched</span></span><div class="bar"><i style="width:${st.lines ? (st.redispatched / st.lines) * 100 : 0}%"></i></div><span class="num" style="text-align:right">${st.redispatched}</span></div>
+        </div>
+        ${st.byStatus.Ordered > 0 ? `<p class="hint" style="margin-top:12px">Imported orders start as “Ordered”. Use <b>Orders → select → Set status</b> to mark them Delivered or Returned in bulk.</p>` : ''}
+      </div>
+    </div>
+
+    <div class="grid cols-2" style="margin-top:14px">
+      <div class="card"><h3>Top products <small>by units purchased</small></h3>
+        <div class="table-wrap" style="border:0"><table><thead><tr><th>Product</th><th class="r">Units</th><th class="r">Spent</th><th class="r">Est. profit</th></tr></thead><tbody>
+        ${econ.slice(0, 8).map((x) => `<tr><td>${esc(x.p.name)}<span class="sub">${esc(x.cat?.name || 'No category')}</span></td><td class="r num">${x.units}</td><td class="r num">${money(x.spent)}</td><td class="r num ${x.estProfit == null ? 'faint' : x.estProfit >= 0 ? 'good' : 'bad'}">${x.estProfit == null ? 'add sale price' : money(x.estProfit)}</td></tr>`).join('') || emptyRow(4)}
+        </tbody></table></div></div>
+      <div class="card"><h3>Needs attention</h3><div class="bars">
+        ${alerts.length ? alerts.map((a, i) => `<div class="alert" style="cursor:pointer" data-alert="${i}"><span class="dot" style="background:var(--${a.c})"></span><div><b>${esc(a.t)}</b><span class="muted">${esc(a.d)}</span></div></div>`).join('') : '<div class="muted">All good — nothing to fix.</div>'}
+      </div></div>
+    </div>
+    ${fin ? `<div class="card" style="margin-top:14px"><h3>Ad spend vs. orders <small>cost per order</small></h3><div class="chart-box sm"><canvas id="c-ads"></canvas></div></div>` : ''}`;
+
+  $$('[data-alert]', el).forEach((b) => b.addEventListener('click', () => { const a = alerts[+b.dataset.alert]; L.go(a.go, a.f); }));
+  const c = L.chartColors();
+  if (fin) {
+    L.makeChart($('#c-cash'), {
+      type: 'bar',
+      data: { labels: ledger.map((r) => monthLabel(r.k)), datasets: [
+        { label: 'Received from Daraz', data: ledger.map((r) => r.received), backgroundColor: c.accent2, borderRadius: 6 },
+        { label: 'Paid out', data: ledger.map((r) => r.costs), backgroundColor: c.accent, borderRadius: 6 },
+        { label: 'Net', type: 'line', data: ledger.map((r) => r.net), borderColor: c.good, backgroundColor: c.good, tension: .35, pointRadius: 3 },
+      ] },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: (x) => `${x.dataset.label}: ${money(x.raw)}` } } }, scales: { y: { ticks: { callback: (v) => `${v / 1000}k` } }, x: { grid: { display: false } } } },
+    });
+    const ads = [...S.data.ads].filter((a) => L.inPeriod(a.month)).sort((a, b) => a.month.localeCompare(b.month));
+    L.makeChart($('#c-ads'), {
+      type: 'bar',
+      data: { labels: ads.map((a) => monthLabel(monthKey(a.month))), datasets: [
+        { label: 'Ad spend', data: ads.map((a) => num(a.amount)), backgroundColor: c.accent, borderRadius: 6, yAxisID: 'y' },
+        { label: 'Cost per order', type: 'line', data: ads.map((a) => (num(a.orders) ? num(a.amount) / num(a.orders) : null)), borderColor: c.warn, tension: .3, yAxisID: 'y1' },
+      ] },
+      options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' } }, scales: { y: { position: 'left' }, y1: { position: 'right', grid: { display: false } }, x: { grid: { display: false } } } },
+    });
+  } else {
+    const m = groupBy(orders.filter((o) => o.purpose === 'Daraz'), (o) => monthKey(o.order_date));
+    const keys = Object.keys(m).sort();
+    L.makeChart($('#c-orders'), { type: 'bar', data: { labels: keys.map(monthLabel), datasets: [{ label: 'Units', data: keys.map((k) => sum(m[k], 'qty')), backgroundColor: c.accent, borderRadius: 6 }] }, options: { maintainAspectRatio: false, plugins: { legend: { display: false } } } });
+  }
+}
+
+// =========================================================== ORDERS
+const orderUI = { q: '', status: '', product: '', purpose: '', paid: '', missing: false, stale: false, selected: new Set(), limit: 100 };
+function orders(el) {
+  const D = S.data;
+  if (S.viewFilters) { Object.assign(orderUI, { missing: false, stale: false }, S.viewFilters); S.viewFilters = null; }
+  const filtered = () => D.orders.filter((o) => {
+    if (!L.inPeriod(o.order_date)) return false;
+    if (orderUI.status && (orderUI.status === 'Redispatched' ? !o.redispatched : o.status !== orderUI.status)) return false;
+    if (orderUI.product && o.product_id !== orderUI.product) return false;
+    if (orderUI.purpose && o.purpose !== orderUI.purpose) return false;
+    if (orderUI.paid && o.vendor_paid !== orderUI.paid) return false;
+    if (orderUI.missing && o.unit_cost !== null) return false;
+    if (orderUI.stale && !(['Ordered', 'Shipped'].includes(o.status) && (Date.now() - new Date(o.order_date)) / 864e5 > 14)) return false;
+    if (orderUI.q) {
+      const q = orderUI.q.toLowerCase();
+      if (![L.productName(o.product_id), o.daraz_order_no, o.notes, o.variant, L.vendorName(o.vendor_id)].some((v) => (v || '').toLowerCase().includes(q))) return false;
+    }
+    return true;
+  });
+  const canW = L.canWrite('orders');
+  el.innerHTML = `
+    <div class="toolbar">
+      <input class="input grow" id="o-q" placeholder="Search product, order no, notes…" value="${esc(orderUI.q)}">
+      <select class="input" id="o-status"><option value="">All statuses</option>${[...STATUSES, 'Redispatched'].map((s) => `<option ${orderUI.status === s ? 'selected' : ''} value="${s}">${s === 'Redispatched' ? 'Re-dispatched' : s}</option>`).join('')}</select>
+      <select class="input" id="o-product"><option value="">All products</option>${D.products.map((p) => `<option value="${p.id}" ${orderUI.product === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
+      <select class="input" id="o-purpose"><option value="">Daraz + Personal</option><option ${orderUI.purpose === 'Daraz' ? 'selected' : ''}>Daraz</option><option ${orderUI.purpose === 'Personal' ? 'selected' : ''}>Personal</option></select>
+      <select class="input" id="o-paid"><option value="">Vendor paid: any</option><option ${orderUI.paid === 'Paid' ? 'selected' : ''}>Paid</option><option ${orderUI.paid === 'Pending' ? 'selected' : ''}>Pending</option></select>
+      <label class="check"><input type="checkbox" id="o-missing" ${orderUI.missing ? 'checked' : ''}> Missing cost</label>
+      <label class="check"><input type="checkbox" id="o-stale" ${orderUI.stale ? 'checked' : ''}> Older than 14 days &amp; not closed</label>
+      <span style="flex:1"></span>
+      <button class="btn" id="o-csv">${icon('dl')}Export</button>
+      ${canW ? `<button class="btn primary" id="o-add">${icon('plus')}New order</button>` : ''}
+    </div>
+    <div id="o-bulk" class="card hidden" style="margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:center"></div>
+    <div id="o-summary" class="chip-row" style="margin-bottom:12px"></div>
+    <div id="o-list"></div>`;
+
+  const draw = () => {
+    const rows = filtered();
+    const st = L.orderStats(rows);
+    $('#o-summary').innerHTML = [
+      `<span class="tag">${rows.length} lines</span>`, `<span class="tag">${sum(rows, 'qty')} units</span>`,
+      `<span class="tag">Cost ${money(sum(rows, (o) => num(o.unit_cost) * o.qty))}</span>`,
+      `<span class="tag">Delivered ${st.delivered}</span>`, `<span class="tag">Returned ${st.returned}</span>`, `<span class="tag">Re-dispatched ${st.redispatched}</span>`,
+    ].join('');
+    const shown = rows.slice(0, orderUI.limit);
+    const cb = (o) => (canW ? `<input type="checkbox" data-sel="${o.id}" ${orderUI.selected.has(o.id) ? 'checked' : ''} aria-label="Select">` : '');
+    $('#o-list').innerHTML = `
+      <div class="table-wrap cardify"><table><thead><tr>
+        ${canW ? `<th style="width:32px"><input type="checkbox" id="sel-all" aria-label="Select all"></th>` : ''}
+        <th>Date</th><th>Product</th><th class="r">Qty</th><th class="r">Unit cost</th><th class="r">Total</th><th>Status</th><th>Vendor</th><th>Paid</th><th>Notes</th><th></th></tr></thead><tbody>
+        ${shown.map((o) => `<tr>
+          ${canW ? `<td>${cb(o)}</td>` : ''}
+          <td>${dateLabel(o.order_date)}${o.daraz_order_no ? `<span class="sub">#${esc(o.daraz_order_no)}</span>` : ''}</td>
+          <td class="wrap"><b>${esc(L.productName(o.product_id))}</b>${o.variant ? ` <span class="tag">${esc(o.variant)}</span>` : ''}${o.purpose === 'Personal' ? ' <span class="tag">Personal</span>' : ''}</td>
+          <td class="r num">${o.qty}</td>
+          <td class="r num ${o.unit_cost == null ? 'warn' : ''}">${o.unit_cost == null ? 'missing' : money(o.unit_cost, 2)}</td>
+          <td class="r num">${money(num(o.unit_cost) * o.qty, 2)}</td>
+          <td>${pill(o.status)}${o.redispatched ? ' <span class="tag">Re-dispatched</span>' : ''}</td>
+          <td>${esc(L.vendorName(o.vendor_id))}</td>
+          <td>${pill(o.vendor_paid)}</td>
+          <td class="wrap faint" style="max-width:220px">${esc(o.notes || '')}</td>
+          <td>${canW ? editBtn(`data-edit="${o.id}"`) : ''}</td></tr>`).join('') || emptyRow(11)}
+      </tbody></table></div>
+      <div class="list-cards">${shown.map((o) => `<div class="lc">
+          <div><div class="t">${esc(L.productName(o.product_id))}${o.variant ? ` <span class="tag">${esc(o.variant)}</span>` : ''}</div><div class="s">${dateLabel(o.order_date)} · ${o.qty} × ${o.unit_cost == null ? '<span class="warn">cost missing</span>' : money(o.unit_cost, 2)} · ${esc(L.vendorName(o.vendor_id))}</div></div>
+          <div class="v num">${money(num(o.unit_cost) * o.qty)}</div>
+          <div class="acts">${cb(o)} ${pill(o.status)} ${o.redispatched ? '<span class="tag">Re-dispatched</span>' : ''} ${pill(o.vendor_paid)} ${o.purpose === 'Personal' ? '<span class="tag">Personal</span>' : ''}<span style="flex:1"></span>${canW ? editBtn(`data-edit="${o.id}"`) : ''}</div>
+        </div>`).join('') || '<div class="card empty">No orders match.</div>'}</div>
+      ${rows.length > shown.length ? `<div style="text-align:center;margin-top:12px"><button class="btn" id="o-more">Show ${Math.min(200, rows.length - shown.length)} more (${rows.length - shown.length} hidden)</button></div>` : ''}`;
+    $$('[data-edit]', el).forEach((b) => b.addEventListener('click', () => orderForm(D.orders.find((o) => o.id === b.dataset.edit))));
+    $$('[data-sel]', el).forEach((b) => b.addEventListener('change', () => { b.checked ? orderUI.selected.add(b.dataset.sel) : orderUI.selected.delete(b.dataset.sel); bulkBar(); }));
+    $('#sel-all')?.addEventListener('change', (e) => { shown.forEach((o) => (e.target.checked ? orderUI.selected.add(o.id) : orderUI.selected.delete(o.id))); draw(); bulkBar(); });
+    $('#o-more')?.addEventListener('click', () => { orderUI.limit += 200; draw(); });
+  };
+  const bulkBar = () => {
+    const n = orderUI.selected.size; const bar = $('#o-bulk');
+    bar.classList.toggle('hidden', !n);
+    if (!n) return;
+    bar.innerHTML = `<b>${n} selected</b>
+      <select class="input" id="b-status" style="width:auto"><option value="">Set status…</option>${STATUSES.map((s) => `<option>${s}</option>`).join('')}</select>
+      <button class="btn sm" data-b="redis">Mark re-dispatched</button>
+      <button class="btn sm" data-b="paid">Mark vendor paid</button>
+      <button class="btn sm" data-b="pending">Mark vendor pending</button>
+      ${L.canDelete() ? `<button class="btn sm danger" data-b="del">${icon('trash')}Delete</button>` : ''}
+      <button class="btn sm ghost" data-b="clear">Clear</button>`;
+    const apply = async (patch) => {
+      const ids = [...orderUI.selected];
+      const { error } = await L.sb.from('orders').update(patch).in('id', ids);
+      if (error) return L.toast(L.friendlyError(error), true);
+      L.toast(`Updated ${ids.length} orders`); orderUI.selected.clear(); await L.loadStoreData(); L.renderView();
+    };
+    $('#b-status').addEventListener('change', (e) => e.target.value && apply({ status: e.target.value }));
+    $$('[data-b]', bar).forEach((b) => b.addEventListener('click', async () => {
+      const a = b.dataset.b;
+      if (a === 'clear') { orderUI.selected.clear(); draw(); bulkBar(); }
+      if (a === 'redis') apply({ redispatched: true, status: 'Shipped' });
+      if (a === 'paid') apply({ vendor_paid: 'Paid' });
+      if (a === 'pending') apply({ vendor_paid: 'Pending' });
+      if (a === 'del' && confirm(`Delete ${orderUI.selected.size} orders?`)) {
+        const { error } = await L.sb.from('orders').delete().in('id', [...orderUI.selected]);
+        if (error) return L.toast(L.friendlyError(error), true);
+        orderUI.selected.clear(); await L.loadStoreData(); L.renderView();
+      }
+    }));
+  };
+  const re = L.debounce(() => { orderUI.limit = 100; draw(); }, 150);
+  $('#o-q').addEventListener('input', (e) => { orderUI.q = e.target.value; re(); });
+  for (const [id, k] of [['o-status', 'status'], ['o-product', 'product'], ['o-purpose', 'purpose'], ['o-paid', 'paid']]) $('#' + id).addEventListener('change', (e) => { orderUI[k] = e.target.value; re(); });
+  $('#o-missing').addEventListener('change', (e) => { orderUI.missing = e.target.checked; re(); });
+  $('#o-stale').addEventListener('change', (e) => { orderUI.stale = e.target.checked; re(); });
+  $('#o-add')?.addEventListener('click', () => orderForm());
+  $('#o-csv').addEventListener('click', () => L.downloadCSV('orders', filtered().map((o) => ({
+    date: o.order_date, daraz_order_no: o.daraz_order_no, product: L.productName(o.product_id), variant: o.variant, qty: o.qty, unit_cost: o.unit_cost,
+    total_cost: num(o.unit_cost) * o.qty, sale_price: o.sale_price, status: o.status, redispatched: o.redispatched ? 'yes' : '', purpose: o.purpose,
+    vendor: L.vendorName(o.vendor_id), vendor_paid: o.vendor_paid, notes: o.notes,
+  }))));
+  draw(); bulkBar();
+}
+
+function orderForm(o = null) {
+  const D = S.data; const isNew = !o;
+  o = o || { order_date: today(), qty: 1, status: 'Ordered', purpose: 'Daraz', vendor_paid: 'Pending', vendor_id: D.vendors.find((v) => v.kind === 'Supplier')?.id };
+  const m = modal({
+    title: isNew ? 'New order' : 'Edit order',
+    body: `<div class="form-grid">
+      ${field('Product', sel('product_id', [['', 'Choose product…'], ...D.products.filter((p) => p.active || p.id === o.product_id).map((p) => [p.id, p.name])], o.product_id, 'required'), 'span2')}
+      ${field('Vendor', sel('vendor_id', [['', '—'], ...D.vendors.map((v) => [v.id, v.name])], o.vendor_id))}
+      ${field('Order date', inp('order_date', o.order_date, 'type="date" required'))}
+      ${field('Quantity', inp('qty', o.qty, 'type="number" min="1" step="1" required'))}
+      ${field('Variant / size / colour', inp('variant', o.variant, 'placeholder="e.g. L, Grey"'))}
+      ${field('Unit cost (from vendor)', inp('unit_cost', o.unit_cost, 'type="number" step="0.01" min="0"'))}
+      ${field('Daraz sale price (per unit)', inp('sale_price', o.sale_price, 'type="number" step="0.01" min="0"'))}
+      ${field('Status', sel('status', STATUSES.map((s) => [s, s]), o.status))}
+      ${field('Vendor payment', sel('vendor_paid', [['Pending', 'Pending'], ['Paid', 'Paid']], o.vendor_paid))}
+      ${field('Purpose', sel('purpose', [['Daraz', 'Daraz order'], ['Personal', 'Personal use']], o.purpose))}
+      ${field('Daraz order no.', inp('daraz_order_no', o.daraz_order_no))}
+      <label class="check span2"><input type="checkbox" name="redispatched" ${o.redispatched ? 'checked' : ''}> Returned parcel that was dispatched again</label>
+      ${field('Notes', `<textarea class="input" name="notes">${esc(o.notes || '')}</textarea>`, 'span2')}
+      <div class="span2 hint" id="of-hint"></div>
+    </div>`,
+    extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="of-del">${icon('trash')}Delete</button>` : '',
+    onSave: async (f) => {
+      if (!f.product_id) { L.toast('Choose a product', true); return false; }
+      const row = { store_id: S.storeId, product_id: f.product_id, vendor_id: f.vendor_id || null, order_date: f.order_date, qty: Math.max(1, parseInt(f.qty) || 1), variant: f.variant || null,
+        unit_cost: nOrNull(f.unit_cost), sale_price: nOrNull(f.sale_price), status: f.status, vendor_paid: f.vendor_paid, purpose: f.purpose, daraz_order_no: f.daraz_order_no || null, redispatched: f.redispatched, notes: f.notes || null };
+      if (!(await L.save('orders', row, o.id))) return false;
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+  const f = m.form;
+  const autofill = () => {
+    const pid = f.product_id.value; const vid = f.vendor_id.value;
+    if (!pid) return;
+    const p = D.productById[pid];
+    const cost = L.currentCost(pid, vid);
+    if (cost != null && (isNew || !f.unit_cost.value)) f.unit_cost.value = cost;
+    if (p?.sale_price && (isNew || !f.sale_price.value)) f.sale_price.value = p.sale_price;
+    const comm = L.commissionOf(p);
+    $('#of-hint').innerHTML = `${esc(L.categoryOf(p)?.name || 'No category')} · commission ${pct(comm, 2)} · current vendor price ${cost != null ? money(cost, 2) : 'not set'}`;
+  };
+  f.product_id.addEventListener('change', autofill); f.vendor_id.addEventListener('change', autofill);
+  if (!isNew) autofill();
+  $('#of-del', m.root)?.addEventListener('click', async () => { if (await L.remove('orders', o.id, 'this order')) { m.close(); await L.loadStoreData(); L.renderView(); } });
+}
+
+// =========================================================== PRODUCTS
+const prodUI = { q: '', cat: '' };
+function products(el) {
+  const D = S.data; const st = L.settings();
+  const econ = L.productEconomics(D.orders.filter((o) => L.inPeriod(o.order_date)));
+  const canW = L.canWrite('products');
+  el.innerHTML = `
+    <div class="toolbar">
+      <input class="input grow" id="p-q" placeholder="Search products…" value="${esc(prodUI.q)}">
+      <select class="input" id="p-cat"><option value="">All categories</option>${S.categories.map((c) => `<option value="${c.id}" ${prodUI.cat === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+      <span style="flex:1"></span>
+      <button class="btn" id="p-csv">${icon('dl')}Export</button>
+      ${canW ? `<button class="btn primary" id="p-add">${icon('plus')}New product</button>` : ''}
+    </div>
+    <p class="hint" style="margin:-6px 0 12px">Profit per unit uses the category commission, ${pct(st.payment_fee_pct / 100, 2)} payment fee, ${pct(st.tax_on_fees_pct / 100, 0)} tax on fees, ${pct(st.wht_cod_pct / 100, 0)} COD withholding, packaging ${money(st.packaging_cost)} and rider ${money(L.avgRiderPerParcel())}/parcel (FBM). Change these in Settings → Store fees.</p>
+    <div id="p-list"></div>`;
+  const draw = () => {
+    const rows = econ.filter((x) => (!prodUI.cat || x.p.category_id === prodUI.cat) && (!prodUI.q || x.p.name.toLowerCase().includes(prodUI.q.toLowerCase())));
+    $('#p-list').innerHTML = `
+      <div class="table-wrap cardify"><table><thead><tr><th>Product</th><th>Category</th><th class="r">Commission</th><th class="r">Vendor cost</th><th class="r">Sale price</th><th class="r">Profit / unit FBM</th><th class="r">Profit / unit FBD</th><th class="r">Units</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th><th class="r">Est. profit</th><th></th></tr></thead><tbody>
+      ${rows.map((x) => `<tr ${x.p.active ? '' : 'style="opacity:.55"'}>
+        <td class="wrap"><b>${esc(x.p.name)}</b>${x.p.sku ? `<span class="sub">SKU ${esc(x.p.sku)}</span>` : ''}${x.p.active ? '' : ' <span class="tag">inactive</span>'}</td>
+        <td>${esc(x.cat?.name || '—')}</td>
+        <td class="r num">${x.cat ? num(x.cat.commission_pct).toFixed(2) + '%' : '—'}</td>
+        <td class="r num">${x.cost != null ? money(x.cost, 2) : '<span class="faint">not set</span>'}</td>
+        <td class="r num">${x.p.sale_price ? money(x.p.sale_price) : '<span class="faint">not set</span>'}</td>
+        <td class="r num ${x.calcFbm ? (x.calcFbm.profit >= 0 ? 'good' : 'bad') : 'faint'}">${x.calcFbm ? money(x.calcFbm.profit) + `<span class="sub">${pct(x.calcFbm.margin)}</span>` : '—'}</td>
+        <td class="r num ${x.calcFbd ? (x.calcFbd.profit >= 0 ? 'good' : 'bad') : 'faint'}">${x.calcFbd ? money(x.calcFbd.profit) + `<span class="sub">${pct(x.calcFbd.margin)}</span>` : '—'}</td>
+        <td class="r num">${x.units}</td><td class="r num">${x.deliveredUnits}</td><td class="r num">${x.returnedUnits}</td>
+        <td class="r num">${money(x.spent)}</td>
+        <td class="r num ${x.estProfit == null ? 'faint' : x.estProfit >= 0 ? 'good' : 'bad'}">${x.estProfit == null ? '—' : money(x.estProfit)}</td>
+        <td><button class="btn sm" data-open="${x.p.id}">Open</button></td></tr>`).join('') || emptyRow(13, 'No products.')}
+      </tbody></table></div>
+      <div class="list-cards">${rows.map((x) => `<div class="lc" data-open="${x.p.id}">
+        <div><div class="t">${esc(x.p.name)}</div><div class="s">${esc(x.cat?.name || 'No category')} · ${x.cat ? num(x.cat.commission_pct).toFixed(2) + '% comm.' : ''}</div>
+        <div class="s">Cost ${x.cost != null ? money(x.cost, 2) : '—'} · Sale ${x.p.sale_price ? money(x.p.sale_price) : '—'} · ${x.units} units</div></div>
+        <div class="v num ${x.calcSel ? (x.calcSel.profit >= 0 ? 'good' : 'bad') : 'faint'}">${x.calcSel ? money(x.calcSel.profit) : '—'}<div class="s">per unit</div></div></div>`).join('')}</div>`;
+    $$('[data-open]', el).forEach((b) => b.addEventListener('click', () => productDetail(b.dataset.open)));
+  };
+  $('#p-q').addEventListener('input', L.debounce((e) => { prodUI.q = e.target.value; draw(); }, 120));
+  $('#p-cat').addEventListener('change', (e) => { prodUI.cat = e.target.value; draw(); });
+  $('#p-add')?.addEventListener('click', () => productForm());
+  $('#p-csv').addEventListener('click', () => L.downloadCSV('products', econ.map((x) => ({
+    product: x.p.name, sku: x.p.sku, category: x.cat?.name, commission_pct: x.cat?.commission_pct, vendor_cost: x.cost, sale_price: x.p.sale_price, fulfilment: x.p.fulfilment,
+    profit_per_unit_fbm: x.calcFbm?.profit?.toFixed(2), profit_per_unit_fbd: x.calcFbd?.profit?.toFixed(2), units: x.units, delivered: x.deliveredUnits, returned: x.returnedUnits, spent: x.spent.toFixed(2), est_profit: x.estProfit?.toFixed(2),
+  }))));
+  draw();
+}
+
+function productDetail(id) {
+  const D = S.data; const p = D.productById[id];
+  const prices = D.prices.filter((x) => x.product_id === id);
+  const canW = L.canWrite('products');
+  const m = modal({
+    title: p.name, wide: true,
+    body: `<div class="chip-row" style="margin-bottom:12px"><span class="tag">${esc(L.categoryOf(p)?.name || 'No category')}</span><span class="tag">Commission ${pct(L.commissionOf(p), 2)}</span><span class="tag">${esc(p.fulfilment)}</span>${p.sale_price ? `<span class="tag">Sale ${money(p.sale_price)}</span>` : ''}</div>
+      <div class="section-title" style="margin-top:0"><h3>Vendor price list</h3>${L.canWrite('vendor_prices') ? `<button type="button" class="btn sm primary" id="pd-price">${icon('plus')}Add price</button>` : ''}</div>
+      <div class="table-wrap"><table><thead><tr><th>Vendor</th><th class="r">Price</th><th>From</th><th>Notes</th><th></th></tr></thead><tbody>
+      ${prices.map((x) => `<tr><td>${esc(L.vendorName(x.vendor_id))}${D.curPrice[x.vendor_id + '|' + id]?.id === x.id ? ' <span class="pill Delivered">current</span>' : ''}</td><td class="r num">${money(x.price, 2)}</td><td>${dateLabel(x.effective_from)}</td><td class="faint wrap">${esc(x.notes || '')}</td><td>${L.canDelete() ? `<button type="button" class="btn sm icon danger" data-delp="${x.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</td></tr>`).join('') || emptyRow(5, 'No vendor prices yet.')}
+      </tbody></table></div>
+      <div class="section-title"><h3>FBM vs FBD per unit</h3><button type="button" class="btn sm" id="pd-calc">${icon('calc')}Open in calculator</button></div>
+      <div id="pd-cmp" class="muted"></div>`,
+    extraLeft: canW ? `<button type="button" class="btn" id="pd-edit">${icon('edit')}Edit product</button>` : '',
+  });
+  const cost = L.currentCost(id);
+  if (p.sale_price && cost != null) {
+    const o = { commission: L.commissionOf(p), payment: 'COD', settings: L.settings(), riderPerParcel: L.avgRiderPerParcel() };
+    const a = L.darazCalc(p.sale_price, cost, { ...o, mode: 'FBM' }); const b = L.darazCalc(p.sale_price, cost, { ...o, mode: 'FBD' });
+    $('#pd-cmp', m.root).innerHTML = `<div class="breakdown">${[['FBM', a], ['FBD', b]].map(([k, c]) => `<div class="card"><h3>${k}</h3>
+      <div class="brow"><span>Daraz deductions</span><span class="num">${money(c.totalDarazDeductions, 2)}</span></div>
+      <div class="brow"><span>Payout from Daraz</span><span class="num">${money(c.payout, 2)}</span></div>
+      <div class="brow"><span>Product + packaging + rider</span><span class="num">${money(c.cost + c.packaging + c.rider, 2)}</span></div>
+      <div class="brow total"><span>Profit</span><span class="num ${c.profit >= 0 ? 'good' : 'bad'}">${money(c.profit, 2)} · ${pct(c.margin)}</span></div>
+      <div class="hint">Break-even price ${money(c.breakEven)}</div></div>`).join('')}</div>`;
+  } else $('#pd-cmp', m.root).textContent = 'Add a sale price and a vendor price to see the comparison.';
+  $('#pd-edit', m.root)?.addEventListener('click', () => { m.close(); productForm(p); });
+  $('#pd-calc', m.root).addEventListener('click', () => { m.close(); calcUI.productId = id; L.go('calculator'); });
+  $('#pd-price', m.root)?.addEventListener('click', () => { m.close(); priceForm(id); });
+  $$('[data-delp]', m.root).forEach((b) => b.addEventListener('click', async () => { if (await L.remove('vendor_prices', b.dataset.delp, 'this price')) { m.close(); await L.loadStoreData(); L.renderView(); } }));
+}
+
+function productForm(p = null) {
+  const isNew = !p; p = p || { fulfilment: 'FBM', active: true };
+  const m = modal({
+    title: isNew ? 'New product' : 'Edit product',
+    body: `<div class="form-grid">
+      ${field('Product name (as you want it shown)', inp('name', p.name, 'required'), 'span2')}
+      ${field('Daraz category (sets commission)', sel('category_id', [['', '—'], ...S.categories.map((c) => [c.id, `${c.name} · ${num(c.commission_pct)}%`])], p.category_id))}
+      ${field('Daraz sale price', inp('sale_price', p.sale_price, 'type="number" step="0.01" min="0"'))}
+      ${field('Fulfilment', sel('fulfilment', [['FBM', 'FBM – I ship it'], ['FBD', 'FBD – Daraz warehouse']], p.fulfilment))}
+      ${field('SKU', inp('sku', p.sku))}
+      ${field('Weight (kg)', inp('weight_kg', p.weight_kg, 'type="number" step="0.01" min="0"'))}
+      <label class="check" style="align-self:end"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Active</label>
+      ${isNew ? `${field('First vendor', sel('vendor_id', [['', '—'], ...S.data.vendors.map((v) => [v.id, v.name])], S.data.vendors.find((v) => v.kind === 'Supplier')?.id))}${field('Vendor price', inp('price', '', 'type="number" step="0.01" min="0"'))}` : ''}
+      ${field('Notes', `<textarea class="input" name="notes">${esc(p.notes || '')}</textarea>`, 'span2')}
+    </div>`,
+    extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="pf-del">${icon('trash')}Delete</button>` : '',
+    onSave: async (f) => {
+      if (!f.name) { L.toast('Name is required', true); return false; }
+      const row = { store_id: S.storeId, name: f.name, category_id: f.category_id || null, sale_price: nOrNull(f.sale_price), fulfilment: f.fulfilment, sku: f.sku || null, weight_kg: nOrNull(f.weight_kg), active: f.active, notes: f.notes || null };
+      if (isNew) {
+        const { data, error } = await L.sb.from('products').insert(row).select().single();
+        if (error) { L.toast(L.friendlyError(error), true); return false; }
+        if (f.vendor_id && nOrNull(f.price) != null) await L.sb.from('vendor_prices').insert({ store_id: S.storeId, vendor_id: f.vendor_id, product_id: data.id, price: +f.price, effective_from: today() });
+        L.toast('Product added');
+      } else if (!(await L.save('products', row, p.id))) return false;
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+  $('#pf-del', m.root)?.addEventListener('click', async () => { if (await L.remove('products', p.id, `"${p.name}" (its orders are kept)`)) { m.close(); await L.loadStoreData(); L.renderView(); } });
+}
+
+function priceForm(productId = '', vendorId = '') {
+  const D = S.data;
+  modal({
+    title: 'Add vendor price',
+    body: `<div class="form-grid">
+      ${field('Product', sel('product_id', [['', 'Choose…'], ...D.products.map((p) => [p.id, p.name])], productId), 'span2')}
+      ${field('Vendor', sel('vendor_id', [['', 'Choose…'], ...D.vendors.map((v) => [v.id, v.name])], vendorId || D.vendors.find((v) => v.kind === 'Supplier')?.id))}
+      ${field('Price per unit', inp('price', '', 'type="number" step="0.01" min="0" required'))}
+      ${field('Effective from', inp('effective_from', today(), 'type="date"'))}
+      ${field('Notes', inp('notes'))}
+      <p class="hint span2">New orders for this product and vendor will auto-fill this price. Older orders keep the price they had.</p></div>`,
+    onSave: async (f) => {
+      if (!f.product_id || !f.vendor_id || nOrNull(f.price) == null) { L.toast('Product, vendor and price are required', true); return false; }
+      if (!(await L.save('vendor_prices', { store_id: S.storeId, product_id: f.product_id, vendor_id: f.vendor_id, price: +f.price, effective_from: f.effective_from || today(), notes: f.notes || null }))) return false;
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+}
+
+// =========================================================== VENDORS
+function vendors(el) {
+  const D = S.data; const fin = L.canFinance();
+  const rows = D.vendors.map((v) => {
+    const os = D.orders.filter((o) => o.vendor_id === v.id && L.inPeriod(o.order_date));
+    const pays = D.vpay.filter((p) => p.vendor_id === v.id && L.inPeriod(p.pay_date));
+    const due = sum(os.filter((o) => o.vendor_paid === 'Pending'), (o) => num(o.unit_cost) * o.qty);
+    return { v, lines: os.length, units: sum(os, 'qty'), bought: sum(os, (o) => num(o.unit_cost) * o.qty), paid: sum(pays, 'amount'), payCount: pays.length, due,
+      priced: Object.values(D.curPrice).filter((x) => x.vendor_id === v.id).length };
+  });
+  const canW = L.canWrite('vendors');
+  el.innerHTML = `
+    <div class="toolbar"><span class="muted">Purchases and payments for ${esc(L.periodLabel().toLowerCase())}.</span><span style="flex:1"></span>
+      ${L.canWrite('vendor_prices') ? `<button class="btn" id="v-price">${icon('plus')}Vendor price</button>` : ''}
+      ${canW ? `<button class="btn primary" id="v-add">${icon('plus')}New vendor</button>` : ''}</div>
+    <div class="grid cols-2">${rows.map((r) => `<div class="card">
+      <h3>${esc(r.v.name)} <span class="tag">${esc(r.v.kind)}</span></h3>
+      <div class="muted" style="font-size:13px;margin:-6px 0 10px">${[r.v.contact_person, r.v.phone, r.v.email].filter(Boolean).map(esc).join(' · ') || 'No contact details'}</div>
+      <div class="brow"><span>Order lines / units</span><span class="num">${r.lines} / ${r.units}</span></div>
+      <div class="brow"><span>Purchased (orders)</span><span class="num">${money(r.bought)}</span></div>
+      ${fin ? `<div class="brow"><span>Paid (${r.payCount} payments)</span><span class="num">${money(r.paid)}</span></div>` : ''}
+      <div class="brow"><span>Unpaid order lines</span><span class="num ${r.due ? 'warn' : ''}">${money(r.due)}</span></div>
+      <div class="brow"><span>Products with a price</span><span class="num">${r.priced}</span></div>
+      <div class="chip-row" style="margin-top:10px"><button class="btn sm" data-vlist="${r.v.id}">Price list</button>${canW ? `<button class="btn sm" data-vedit="${r.v.id}">${icon('edit')}Edit</button>` : ''}${r.due && L.canWrite('orders') ? `<button class="btn sm" data-vpaid="${r.v.id}">Mark all paid</button>` : ''}</div>
+    </div>`).join('') || '<div class="card empty">No vendors yet.</div>'}</div>
+    <p class="hint" style="margin-top:12px">“Purchased” covers itemised orders only. Your sheet itemises orders from Feb 2026; earlier months exist only as payment totals in Finance → Vendor payments.</p>`;
+  $('#v-add')?.addEventListener('click', () => vendorForm());
+  $('#v-price')?.addEventListener('click', () => priceForm());
+  $$('[data-vedit]', el).forEach((b) => b.addEventListener('click', () => vendorForm(D.vendorById[b.dataset.vedit])));
+  $$('[data-vlist]', el).forEach((b) => b.addEventListener('click', () => vendorPriceList(b.dataset.vlist)));
+  $$('[data-vpaid]', el).forEach((b) => b.addEventListener('click', async () => {
+    const ids = D.orders.filter((o) => o.vendor_id === b.dataset.vpaid && o.vendor_paid === 'Pending' && L.inPeriod(o.order_date)).map((o) => o.id);
+    if (!confirm(`Mark ${ids.length} order lines as paid to ${L.vendorName(b.dataset.vpaid)}?`)) return;
+    const { error } = await L.sb.from('orders').update({ vendor_paid: 'Paid' }).in('id', ids);
+    if (error) return L.toast(L.friendlyError(error), true);
+    L.toast('Marked as paid'); await L.loadStoreData(); L.renderView();
+  }));
+}
+
+function vendorPriceList(vid) {
+  const D = S.data;
+  const list = Object.values(D.curPrice).filter((x) => x.vendor_id === vid).sort((a, b) => L.productName(a.product_id).localeCompare(L.productName(b.product_id)));
+  const m = modal({
+    title: `${L.vendorName(vid)} – current prices`, wide: true,
+    body: `<div class="table-wrap"><table><thead><tr><th>Product</th><th class="r">Price</th><th>Since</th><th></th></tr></thead><tbody>
+      ${list.map((x) => `<tr><td>${esc(L.productName(x.product_id))}</td><td class="r num">${money(x.price, 2)}</td><td>${dateLabel(x.effective_from)}</td><td>${L.canWrite('vendor_prices') ? `<button type="button" class="btn sm" data-np="${x.product_id}">New price</button>` : ''}</td></tr>`).join('') || emptyRow(4, 'No prices yet.')}
+    </tbody></table></div>`,
+    extraLeft: L.canWrite('vendor_prices') ? `<button type="button" class="btn primary" id="vl-add">${icon('plus')}Add product price</button>` : '',
+  });
+  $$('[data-np]', m.root).forEach((b) => b.addEventListener('click', () => { m.close(); priceForm(b.dataset.np, vid); }));
+  $('#vl-add', m.root)?.addEventListener('click', () => { m.close(); priceForm('', vid); });
+}
+
+function vendorForm(v = null) {
+  const isNew = !v; v = v || { kind: 'Supplier' };
+  const m = modal({
+    title: isNew ? 'New vendor' : 'Edit vendor',
+    body: `<div class="form-grid">
+      ${field('Vendor name', inp('name', v.name, 'required'), 'span2')}
+      ${field('Type', sel('kind', [['Supplier', 'Product supplier'], ['Packaging', 'Packaging'], ['Other', 'Other']], v.kind))}
+      ${field('Contact person', inp('contact_person', v.contact_person))}
+      ${field('Phone', inp('phone', v.phone, 'type="tel"'))}
+      ${field('Email', inp('email', v.email, 'type="email"'))}
+      ${field('Address', inp('address', v.address), 'span2')}
+      ${field('Notes', `<textarea class="input" name="notes">${esc(v.notes || '')}</textarea>`, 'span2')}</div>`,
+    extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="vf-del">${icon('trash')}Delete</button>` : '',
+    onSave: async (f) => {
+      if (!f.name) { L.toast('Name is required', true); return false; }
+      if (!(await L.save('vendors', { store_id: S.storeId, name: f.name, kind: f.kind, contact_person: f.contact_person || null, phone: f.phone || null, email: f.email || null, address: f.address || null, notes: f.notes || null }, v.id))) return false;
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+  $('#vf-del', m.root)?.addEventListener('click', async () => { if (await L.remove('vendors', v.id, `vendor "${v.name}" and its price list`)) { m.close(); await L.loadStoreData(); L.renderView(); } });
+}
+
+// =========================================================== FINANCE
+const FIN = {
+  settle: { table: 'settlements', title: 'Daraz settlements', date: 'period_end', add: 'Add statement',
+    cols: [['statement_no', 'Statement no.'], ['period_start', 'From', 'date'], ['period_end', 'To', 'date', true], ['amount', 'Amount received', 'money', true], ['account', 'Bank account'], ['notes', 'Notes', 'textarea']] },
+  vpay: { table: 'vendor_payments', title: 'Vendor payments', date: 'pay_date', add: 'Add payment',
+    cols: [['pay_date', 'Date', 'date', true], ['vendor_id', 'Paid to', 'vendor', true], ['amount', 'Amount', 'money', true], ['txn_ref', 'Transaction ID'], ['account', 'Paid from account'], ['notes', 'Notes', 'textarea']] },
+  rider: { table: 'rider_payments', title: 'Rider payments', date: 'pay_date', add: 'Add rider payment',
+    cols: [['pay_date', 'Date', 'date', true], ['amount', 'Amount', 'money', true], ['parcels', 'Parcels', 'int'], ['account', 'Account'], ['notes', 'Notes', 'textarea']] },
+  ads: { table: 'ad_spend', title: 'Ad spend', date: 'month', add: 'Add month',
+    cols: [['month', 'Month', 'month', true], ['amount', 'Amount spent', 'money', true], ['orders', 'Orders from ads', 'int'], ['notes', 'Notes', 'textarea']] },
+};
+let finTab = 'settle';
+function finance(el) {
+  const D = S.data; const cfg = FIN[finTab];
+  const rows = D[finTab].filter((r) => L.inPeriod(r[cfg.date]));
+  const total = sum(rows, 'amount');
+  const canW = L.canWrite(cfg.table);
+  const cell = (r, [k, , t]) => {
+    const v = r[k];
+    if (t === 'money') return `<td class="r num">${money(v, 2)}</td>`;
+    if (t === 'date') return `<td>${dateLabel(v)}</td>`;
+    if (t === 'month') return `<td>${monthLabel(monthKey(v))}</td>`;
+    if (t === 'vendor') return `<td>${esc(L.vendorName(v))}</td>`;
+    if (t === 'int') return `<td class="r num">${v ?? ''}</td>`;
+    if (t === 'textarea') return `<td class="wrap ${/duplicate|verify/i.test(v || '') ? 'warn' : 'faint'}" style="max-width:260px">${esc(v || '')}</td>`;
+    return `<td>${esc(v || '')}</td>`;
+  };
+  const byMonth = groupBy(rows, (r) => monthKey(r[cfg.date]));
+  el.innerHTML = `
+    <div class="toolbar"><div class="seg">${Object.entries(FIN).map(([k, c]) => `<button data-ft="${k}" class="${finTab === k ? 'on' : ''}">${c.title}</button>`).join('')}</div><span style="flex:1"></span>
+      <button class="btn" id="f-csv">${icon('dl')}Export</button>${canW ? `<button class="btn primary" id="f-add">${icon('plus')}${cfg.add}</button>` : ''}</div>
+    <div class="grid kpis" style="margin-bottom:14px">
+      ${kpi('Total', money(total), `${rows.length} entries · ${esc(L.periodLabel())}`, 'hero')}
+      ${kpi('Monthly average', money(Object.keys(byMonth).length ? total / Object.keys(byMonth).length : 0), `${Object.keys(byMonth).length} months`)}
+      ${finTab === 'rider' ? kpi('Cost per parcel', money(L.avgRiderPerParcel(), 2), 'entries with a parcel count') : ''}
+      ${finTab === 'ads' ? kpi('Cost per order', money(sum(rows, 'orders') ? total / sum(rows, 'orders') : 0, 2), `${sum(rows, 'orders')} orders`) : ''}
+      ${finTab === 'settle' ? kpi('Average statement', money(rows.length ? total / rows.length : 0)) : ''}
+    </div>
+    <div class="table-wrap cardify"><table><thead><tr>${cfg.cols.map(([, l, t]) => `<th class="${['money', 'int'].includes(t) ? 'r' : ''}">${l}</th>`).join('')}<th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr>${cfg.cols.map((c) => cell(r, c)).join('')}<td>${canW ? editBtn(`data-fe="${r.id}"`) : ''}</td></tr>`).join('') || emptyRow(cfg.cols.length + 1)}
+    </tbody><tfoot><tr><td colspan="${cfg.cols.findIndex((c) => c[0] === 'amount')}">Total</td><td class="r num">${money(total, 2)}</td><td colspan="${cfg.cols.length - cfg.cols.findIndex((c) => c[0] === 'amount')}"></td></tr></tfoot></table></div>
+    <div class="list-cards">${rows.map((r) => `<div class="lc"><div><div class="t">${cfg.cols[0][2] === 'month' ? monthLabel(monthKey(r[cfg.date])) : dateLabel(r[cfg.date])}${r.vendor_id ? ' · ' + esc(L.vendorName(r.vendor_id)) : ''}</div><div class="s">${esc([r.statement_no, r.txn_ref, r.parcels != null ? r.parcels + ' parcels' : '', r.orders != null ? r.orders + ' orders' : '', r.account].filter(Boolean).join(' · '))}</div>${r.notes ? `<div class="s ${/duplicate|verify/i.test(r.notes) ? 'warn' : ''}">${esc(r.notes)}</div>` : ''}</div><div class="v num">${money(r.amount)}</div>${canW ? `<div class="acts"><span style="flex:1"></span>${editBtn(`data-fe="${r.id}"`)}</div>` : ''}</div>`).join('') || '<div class="card empty">No entries.</div>'}</div>`;
+  $$('[data-ft]', el).forEach((b) => b.addEventListener('click', () => { finTab = b.dataset.ft; L.renderView(); }));
+  $('#f-add')?.addEventListener('click', () => finForm());
+  $$('[data-fe]', el).forEach((b) => b.addEventListener('click', () => finForm(D[finTab].find((r) => r.id === b.dataset.fe))));
+  $('#f-csv').addEventListener('click', () => L.downloadCSV(cfg.table, rows.map((r) => Object.fromEntries(cfg.cols.map(([k, l, t]) => [l, t === 'vendor' ? L.vendorName(r[k]) : r[k]])))));
+}
+function finForm(r = null) {
+  const cfg = FIN[finTab]; const isNew = !r; r = r || {};
+  const input = ([k, l, t, req]) => {
+    const rq = req ? 'required' : '';
+    if (t === 'date') return field(l, inp(k, r[k] || (req ? today() : ''), `type="date" ${rq}`));
+    if (t === 'month') return field(l, inp(k, (r[k] || today()).slice(0, 7), `type="month" ${rq}`));
+    if (t === 'money') return field(l, inp(k, r[k], `type="number" step="0.01" ${rq}`));
+    if (t === 'int') return field(l, inp(k, r[k], 'type="number" step="1" min="0"'));
+    if (t === 'vendor') return field(l, sel(k, [['', 'Choose…'], ...S.data.vendors.map((v) => [v.id, v.name])], r[k]));
+    if (t === 'textarea') return field(l, `<textarea class="input" name="${k}">${esc(r[k] || '')}</textarea>`, 'span2');
+    return field(l, inp(k, r[k]));
+  };
+  const m = modal({
+    title: `${isNew ? 'Add' : 'Edit'} – ${cfg.title}`,
+    body: `<div class="form-grid">${cfg.cols.map(input).join('')}</div>`,
+    extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="ff-del">${icon('trash')}Delete</button>` : '',
+    onSave: async (f) => {
+      const row = { store_id: S.storeId };
+      for (const [k, l, t, req] of cfg.cols) {
+        let v = f[k];
+        if (t === 'money') v = nOrNull(v); else if (t === 'int') v = v === '' ? null : parseInt(v); else if (t === 'month') v = v ? v + '-01' : null; else v = v || null;
+        if (req && (v === null || v === '')) { L.toast(`${l} is required`, true); return false; }
+        row[k] = v;
+      }
+      if (!(await L.save(cfg.table, row, r.id))) return false;
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+  $('#ff-del', m.root)?.addEventListener('click', async () => { if (await L.remove(cfg.table, r.id)) { m.close(); await L.loadStoreData(); L.renderView(); } });
+}
+
+// =========================================================== P&L
+function pnl(el) {
+  const ledger = L.monthlyLedger().filter((r) => L.monthInPeriod(r.k));
+  const T = ledger.reduce((a, r) => { for (const k in r) if (typeof r[k] === 'number') a[k] = (a[k] || 0) + r[k]; return a; }, {});
+  const orders = S.data.orders.filter((o) => L.inPeriod(o.order_date));
+  const econ = L.productEconomics(orders).filter((x) => x.units > 0).sort((a, b) => (b.estProfit ?? -1e12) - (a.estProfit ?? -1e12));
+  el.innerHTML = `
+    <div class="grid kpis">
+      ${kpi('Net cash profit', `<span class="${(T.net || 0) >= 0 ? 'good' : 'bad'}">${money(T.net || 0)}</span>`, esc(L.periodLabel()), 'hero')}
+      ${kpi('Received from Daraz', money(T.received || 0))}
+      ${kpi('Total paid out', money(T.costs || 0))}
+      ${kpi('Return on spend', pct(T.costs ? (T.net || 0) / T.costs : NaN), 'net ÷ paid out')}
+    </div>
+    <div class="section-title"><h3>Monthly ledger <small class="muted" style="font-weight:500">cash basis</small></h3><button class="btn sm" id="pl-csv">${icon('dl')}Export</button></div>
+    <div class="table-wrap"><table><thead><tr><th>Month</th><th class="r">Daraz received</th><th class="r">Supplier</th><th class="r">Packaging</th><th class="r">Other</th><th class="r">Rider</th><th class="r">Ads</th><th class="r">Total out</th><th class="r">Net</th><th class="r">Orders cost*</th><th class="r">Units*</th></tr></thead><tbody>
+      ${ledger.map((r) => `<tr><td><b>${monthLabel(r.k)}</b></td><td class="r num">${money(r.received)}</td><td class="r num">${money(r.supplier)}</td><td class="r num">${money(r.packaging)}</td><td class="r num">${money(r.otherVendor)}</td><td class="r num">${money(r.rider)}</td><td class="r num">${money(r.ads)}</td><td class="r num">${money(r.costs)}</td><td class="r num ${r.net >= 0 ? 'good' : 'bad'}"><b>${money(r.net)}</b></td><td class="r num faint">${r.lines ? money(r.cogs) : '—'}</td><td class="r num faint">${r.units || '—'}</td></tr>`).join('') || emptyRow(11)}
+    </tbody><tfoot><tr><td>Total</td>${['received', 'supplier', 'packaging', 'otherVendor', 'rider', 'ads', 'costs'].map((k) => `<td class="r num">${money(T[k] || 0)}</td>`).join('')}<td class="r num ${(T.net || 0) >= 0 ? 'good' : 'bad'}">${money(T.net || 0)}</td><td class="r num">${money(T.cogs || 0)}</td><td class="r num">${T.units || 0}</td></tr></tfoot></table></div>
+    <p class="hint">Cash basis: money in from Daraz (by statement end date) minus money paid out that month. *Orders cost and units come from itemised orders (by order date) and are shown for comparison only – they are already counted in supplier payments.</p>
+    <div class="card" style="margin-top:14px"><h3>Monthly net profit</h3><div class="chart-box sm"><canvas id="pl-chart"></canvas></div></div>
+    <div class="section-title"><h3>Profit by product <small class="muted" style="font-weight:500">estimated from sale price, category commission and fees</small></h3></div>
+    <div class="table-wrap"><table><thead><tr><th>Product</th><th class="r">Units</th><th class="r">Delivered</th><th class="r">Returned</th><th class="r">Spent</th><th class="r">Est. revenue</th><th class="r">Est. profit</th><th class="r">Margin</th></tr></thead><tbody>
+      ${econ.map((x) => `<tr><td>${esc(x.p.name)}<span class="sub">${esc(x.cat?.name || '')} · ${x.cat ? num(x.cat.commission_pct) + '%' : ''}</span></td><td class="r num">${x.units}</td><td class="r num">${x.deliveredUnits}</td><td class="r num">${x.returnedUnits}</td><td class="r num">${money(x.spent)}</td><td class="r num">${x.revenue ? money(x.revenue) : '<span class="faint">no sale price</span>'}</td><td class="r num ${x.estProfit == null ? 'faint' : x.estProfit >= 0 ? 'good' : 'bad'}">${x.estProfit == null ? '—' : money(x.estProfit)}</td><td class="r num">${x.estProfit != null && x.revenue ? pct(x.estProfit / x.revenue) : '—'}</td></tr>`).join('') || emptyRow(8)}
+    </tbody></table></div>`;
+  const c = L.chartColors();
+  L.makeChart($('#pl-chart'), { type: 'bar', data: { labels: ledger.map((r) => monthLabel(r.k)), datasets: [{ label: 'Net', data: ledger.map((r) => r.net), backgroundColor: ledger.map((r) => (r.net >= 0 ? c.good : c.bad)), borderRadius: 6 }] },
+    options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => money(x.raw) } } }, scales: { x: { grid: { display: false } } } } });
+  $('#pl-csv').addEventListener('click', () => L.downloadCSV('profit-and-loss', ledger.map((r) => ({ month: monthLabel(r.k), daraz_received: r.received.toFixed(2), supplier: r.supplier.toFixed(2), packaging: r.packaging, other: r.otherVendor, rider: r.rider, ads: r.ads.toFixed(2), total_out: r.costs.toFixed(2), net: r.net.toFixed(2), orders_cost: r.cogs.toFixed(2), units: r.units }))));
+}
+
+// =========================================================== CALCULATOR
+const calcUI = { productId: '', price: '', cost: '', categoryId: '', payment: 'COD', adPerOrder: '' };
+function calculator(el) {
+  const D = S.data; const base = L.settings();
+  if (calcUI.productId && D.productById[calcUI.productId]) {
+    const p = D.productById[calcUI.productId];
+    calcUI.price = calcUI.price || p.sale_price || ''; calcUI.cost = calcUI.cost || L.currentCost(p.id) || ''; calcUI.categoryId = calcUI.categoryId || p.category_id || '';
+  }
+  const setting = (k, label, step = '1') => field(label, inp('s_' + k, base[k], `type="number" step="${step}" data-s="${k}"`));
+  el.innerHTML = `<div class="calc">
+    <div class="card"><h3>Inputs</h3><form id="calc-f" class="grid" style="gap:12px">
+      ${field('Product (optional – fills price, cost and category)', sel('productId', [['', '— custom —'], ...D.products.map((p) => [p.id, p.name])], calcUI.productId))}
+      <div class="form-grid">
+        ${field('Daraz sale price', inp('price', calcUI.price, 'type="number" step="1" min="0"'))}
+        ${field('Product cost', inp('cost', calcUI.cost, 'type="number" step="0.01" min="0"'))}
+      </div>
+      ${field('Category (commission)', sel('categoryId', [['', 'Custom %'], ...S.categories.map((c) => [c.id, `${c.name} · ${num(c.commission_pct)}%`])], calcUI.categoryId))}
+      <div class="form-grid">
+        ${field('Commission %', inp('commission', calcUI.categoryId ? num(D.catById[calcUI.categoryId]?.commission_pct) : (calcUI.commission ?? 10), 'type="number" step="0.01"'))}
+        ${field('Customer pays by', sel('payment', [['COD', 'Cash on delivery'], ['Online', 'Online / card']], calcUI.payment))}
+        ${field('Ad cost per order', inp('adPerOrder', calcUI.adPerOrder, 'type="number" step="1" min="0" placeholder="0"'))}
+        ${field('Rider cost per parcel (FBM)', inp('rider', calcUI.rider ?? L.avgRiderPerParcel().toFixed(0), 'type="number" step="1" min="0"'))}
+      </div>
+      <details><summary class="muted" style="cursor:pointer;font-weight:600">Daraz fees used (${esc(L.store().name)})</summary>
+        <div class="form-grid" style="margin-top:10px">
+          ${setting('payment_fee_pct', 'Payment fee %', '0.01')}${setting('tax_on_fees_pct', 'Tax on fees %', '0.01')}
+          ${setting('wht_cod_pct', 'Income tax withheld – COD %', '0.01')}${setting('wht_online_pct', 'Income tax withheld – online %', '0.01')}
+          ${setting('other_fee_pct', 'Other % (vouchers, programs)', '0.01')}${setting('packaging_cost', 'Packaging per order (FBM)')}
+          ${setting('fbm_shipping_fee', 'FBM shipping fee charged')}${setting('fbm_handling_fee', 'FBM handling fee')}
+          ${setting('fbd_pick_pack_fee', 'FBD pick & pack fee')}${setting('fbd_storage_fee', 'FBD storage per unit')}${setting('fbd_inbound_fee', 'FBD inbound per unit')}
+        </div>
+        <p class="hint">These are starting estimates. Check your exact figures in Daraz Seller Center and save them in Settings → Store fees.</p>
+      </details>
+    </form></div>
+    <div id="calc-out"></div></div>`;
+  const f = $('#calc-f');
+  const run = () => {
+    const st = { ...base }; $$('[data-s]', f).forEach((i) => (st[i.dataset.s] = num(i.value)));
+    const comm = num(f.commission.value) / 100;
+    const o = { commission: comm, payment: f.payment.value, settings: st, adPerOrder: num(f.adPerOrder.value), riderPerParcel: num(f.rider.value) };
+    const price = num(f.price.value); const cost = num(f.cost.value);
+    Object.assign(calcUI, { productId: f.productId.value, price: f.price.value, cost: f.cost.value, categoryId: f.categoryId.value, payment: f.payment.value, adPerOrder: f.adPerOrder.value, rider: f.rider.value, commission: f.commission.value });
+    const a = L.darazCalc(price, cost, { ...o, mode: 'FBM' }); const b = L.darazCalc(price, cost, { ...o, mode: 'FBD' });
+    const better = a.profit === b.profit ? '' : a.profit > b.profit ? 'FBM' : 'FBD';
+    const col = (k, c) => `<div class="card ${better === k ? 'kpi hero' : ''}"><h3>${k === 'FBM' ? 'FBM · Fulfilled by Merchant' : 'FBD · Fulfilled by Daraz'} ${better === k ? '<span class="pill Delivered">better</span>' : ''}</h3>
+      <div class="big-profit num ${c.profit >= 0 ? 'good' : 'bad'}">${money(c.profit, 2)}</div>
+      <div class="muted" style="margin-bottom:10px">profit per unit · margin ${pct(c.margin)} · ROI ${pct(c.roi)}</div>
+      <div class="brow"><span>Sale price</span><span class="num">${money(c.price, 2)}</span></div>
+      <div class="brow"><span>Commission (${pct(comm, 2)})</span><span class="num bad">−${money(c.commission, 2)}</span></div>
+      <div class="brow"><span>Payment fee</span><span class="num bad">−${money(c.paymentFee, 2)}</span></div>
+      ${c.otherFee ? `<div class="brow"><span>Other % fees</span><span class="num bad">−${money(c.otherFee, 2)}</span></div>` : ''}
+      <div class="brow"><span>${k === 'FBM' ? 'Shipping + handling fee' : 'Pick & pack + storage + inbound'}</span><span class="num bad">−${money(c.logistics, 2)}</span></div>
+      <div class="brow"><span>Tax on Daraz fees</span><span class="num bad">−${money(c.taxOnFees, 2)}</span></div>
+      <div class="brow"><span>Income tax withheld</span><span class="num bad">−${money(c.wht, 2)}</span></div>
+      <div class="brow total"><span>Payout from Daraz</span><span class="num">${money(c.payout, 2)}</span></div>
+      <div class="brow"><span>Product cost</span><span class="num bad">−${money(c.cost, 2)}</span></div>
+      ${k === 'FBM' ? `<div class="brow"><span>Packaging</span><span class="num bad">−${money(c.packaging, 2)}</span></div><div class="brow"><span>Rider</span><span class="num bad">−${money(c.rider, 2)}</span></div>` : ''}
+      ${c.ad ? `<div class="brow"><span>Ads</span><span class="num bad">−${money(c.ad, 2)}</span></div>` : ''}
+      <div class="brow total"><span>Net profit</span><span class="num ${c.profit >= 0 ? 'good' : 'bad'}">${money(c.profit, 2)}</span></div>
+      <div class="hint">Break-even sale price: <b>${money(c.breakEven)}</b> · for 20% margin price at ${money(priceFor(0.2, c, comm, st, o, k))}</div></div>`;
+    $('#calc-out').innerHTML = price ? `<div class="breakdown">${col('FBM', a)}${col('FBD', b)}</div><p class="hint">Income tax withheld can be claimed against your yearly tax, but it still leaves your cash today, so it is counted here.</p>` : '<div class="card empty">Enter a sale price to see the FBM and FBD profit side by side.</div>';
+  };
+  // price that achieves target margin m (profit/price = m)
+  function priceFor(m, c, comm, st, o, mode) {
+    const r0 = L.darazCalc(1, 0, { ...o, mode }); // fees for price 1 with cost 0 isolate rates
+    const varRate = (comm + num(st.payment_fee_pct) / 100 + num(st.other_fee_pct) / 100) * (1 + num(st.tax_on_fees_pct) / 100) + (o.payment === 'Online' ? num(st.wht_online_pct) : num(st.wht_cod_pct)) / 100;
+    const fixed = c.logistics * (1 + num(st.tax_on_fees_pct) / 100) + c.packaging + c.rider + c.ad; void r0;
+    return varRate + m < 1 ? (c.cost + fixed) / (1 - varRate - m) : NaN;
+  }
+  f.productId.addEventListener('change', () => {
+    const p = D.productById[f.productId.value];
+    if (p) { f.price.value = p.sale_price || ''; f.cost.value = L.currentCost(p.id) ?? ''; f.categoryId.value = p.category_id || ''; f.commission.value = num(D.catById[p.category_id]?.commission_pct ?? f.commission.value); }
+    run();
+  });
+  f.categoryId.addEventListener('change', () => { if (f.categoryId.value) f.commission.value = num(D.catById[f.categoryId.value]?.commission_pct); run(); });
+  f.addEventListener('input', run);
+  run();
+}
+
+// =========================================================== SETTINGS
+let setTab = 'store';
+function settingsView(el) {
+  const tabs = [['store', 'Store & fees'], ['categories', 'Categories & commission'], ...(L.isAdmin() ? [['users', 'Users & access'], ['stores', 'All stores']] : [])];
+  el.innerHTML = `<div class="toolbar"><div class="seg">${tabs.map(([k, l]) => `<button data-st="${k}" class="${setTab === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="set-body"></div>`;
+  $$('[data-st]', el).forEach((b) => b.addEventListener('click', () => { setTab = b.dataset.st; L.renderView(); }));
+  const body = $('#set-body');
+  ({ store: storeSettings, categories: categoriesView, users: usersView, stores: storesView }[setTab] || storeSettings)(body);
+}
+
+function storeSettings(el) {
+  const st = L.store(); const s = L.settings();
+  const canEdit = L.isAdmin() || L.role() === 'manager';
+  const f = (k, l, step = '1', hint = '') => field(l, inp(k, s[k], `type="number" step="${step}" ${canEdit ? '' : 'disabled'}`) + (hint ? `<span class="hint">${hint}</span>` : ''));
+  el.innerHTML = `<form id="st-f" class="grid cols-2">
+    <div class="card"><h3>Store details</h3><div class="grid" style="gap:12px">
+      ${field('Store name', inp('name', st.name, canEdit ? 'required' : 'disabled'))}
+      ${field('Address', inp('address', st.address, canEdit ? '' : 'disabled'))}
+      ${field('Phone', inp('phone', st.phone, canEdit ? '' : 'disabled'))}
+      ${field('Daraz seller ID', inp('seller_id', st.seller_id, canEdit ? '' : 'disabled'))}</div></div>
+    <div class="card"><h3>Daraz fees for this store</h3><div class="form-grid">
+      ${f('payment_fee_pct', 'Payment fee %', '0.01', 'Charged on every order')}
+      ${f('tax_on_fees_pct', 'Sales tax on fees %', '0.01', 'Sindh 15%, Punjab 16%')}
+      ${f('wht_cod_pct', 'Income tax withheld – COD %', '0.01')}
+      ${f('wht_online_pct', 'Income tax withheld – online %', '0.01')}
+      ${f('fbm_shipping_fee', 'FBM shipping fee (Rs)', '1', 'From your Seller Center rate card')}
+      ${f('fbm_handling_fee', 'FBM handling fee (Rs)')}
+      ${f('fbd_pick_pack_fee', 'FBD pick & pack (Rs)')}
+      ${f('fbd_storage_fee', 'FBD storage per unit (Rs)')}
+      ${f('fbd_inbound_fee', 'FBD inbound per unit (Rs)')}
+      ${f('packaging_cost', 'Packaging per order (Rs)', '1', 'Your 2026 Gentlook spend ÷ units ≈ Rs 36')}
+      ${f('other_fee_pct', 'Other % fees (vouchers, free shipping programs)', '0.01')}
+    </div></div>
+    ${canEdit ? '<div><button class="btn primary">Save store settings</button></div>' : ''}</form>`;
+  $('#st-f').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = Object.fromEntries(new FormData(e.target));
+    const settings = {}; for (const k of Object.keys(L.DEFAULT_SETTINGS)) settings[k] = num(fd[k]);
+    const { error } = await L.sb.from('stores').update({ name: fd.name, address: fd.address || null, phone: fd.phone || null, seller_id: fd.seller_id || null, settings }).eq('id', S.storeId);
+    if (error) return L.toast(L.friendlyError(error), true);
+    Object.assign(L.store(), { name: fd.name, address: fd.address, phone: fd.phone, seller_id: fd.seller_id, settings });
+    L.toast('Store settings saved'); L.renderShell(); L.renderView();
+  });
+}
+
+function categoriesView(el) {
+  const canEdit = L.isAdmin() || L.role() === 'manager';
+  const used = groupBy(S.data.products, (p) => p.category_id || '');
+  el.innerHTML = `<p class="hint" style="margin:0 0 12px">Commission is set per category and applies to every product in it, in every store. The starting rates are estimates from public 2026 Daraz Pakistan sources – check each against your Seller Center commission sheet and edit here.</p>
+    <div class="toolbar">${canEdit ? `<button class="btn primary" id="cat-add">${icon('plus')}New category</button>` : ''}</div>
+    <div class="table-wrap"><table><thead><tr><th>Category</th><th class="r">Commission %</th><th>Products</th><th>Notes</th><th></th></tr></thead><tbody>
+    ${S.categories.map((c) => `<tr><td><b>${esc(c.name)}</b></td><td class="r num">${num(c.commission_pct).toFixed(2)}%</td><td class="wrap faint">${(used[c.id] || []).map((p) => esc(p.name)).join(', ') || '—'}</td><td class="faint wrap">${esc(c.notes || '')}</td><td>${canEdit ? editBtn(`data-ce="${c.id}"`) : ''}</td></tr>`).join('')}
+    </tbody></table></div>`;
+  const form = (c = {}) => {
+    const m = modal({
+      title: c.id ? 'Edit category' : 'New category',
+      body: `<div class="form-grid">${field('Name', inp('name', c.name, 'required'), 'span2')}${field('Commission %', inp('commission_pct', c.commission_pct ?? 10, 'type="number" step="0.01" min="0" max="100" required'))}${field('Notes', inp('notes', c.notes))}</div>`,
+      extraLeft: c.id && L.canDelete() ? `<button type="button" class="btn danger" id="cd">${icon('trash')}Delete</button>` : '',
+      onSave: async (f) => {
+        if (!f.name) { L.toast('Name is required', true); return false; }
+        if (!(await L.save('categories', { name: f.name, commission_pct: num(f.commission_pct), notes: f.notes || null }, c.id))) return false;
+        await L.refresh();
+      },
+    });
+    $('#cd', m.root)?.addEventListener('click', async () => { if (await L.remove('categories', c.id, `category "${c.name}"`)) { m.close(); await L.refresh(); } });
+  };
+  $('#cat-add')?.addEventListener('click', () => form());
+  $$('[data-ce]', el).forEach((b) => b.addEventListener('click', () => form(S.categories.find((c) => c.id === b.dataset.ce))));
+}
+
+const ROLE_HELP = {
+  admin: 'Everything, in every store. Manages users and stores.',
+  manager: 'Full access to the stores you assign, including finance and deleting.',
+  staff: 'Adds and edits orders, products, vendors and prices. Cannot delete. Finance only if ticked.',
+  viewer: 'Read-only. Finance only if ticked.',
+};
+function genPassword() {
+  const a = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  return Array.from(crypto.getRandomValues(new Uint32Array(10)), (n) => a[n % a.length]).join('');
+}
+async function adminUsers(body) {
+  const { data, error } = await L.sb.functions.invoke('admin-users', { body });
+  if (error) {
+    let msg = error.message;
+    try { msg = (await error.context.json()).error || msg; } catch (_) { /* keep message */ }
+    L.toast(msg, true); return null;
+  }
+  return data;
+}
+async function usersView(el) {
+  el.innerHTML = '<div class="spinner"></div>';
+  const [profiles, members] = await Promise.all([L.fetchAll('profiles', (q) => q.order('created_at')), L.fetchAll('store_members')]);
+  if (!el.isConnected || setTab !== 'users') return; // user switched tab while loading
+  const mem = groupBy(members, (m) => m.user_id);
+  el.innerHTML = `<div class="toolbar"><button class="btn primary" id="u-add">${icon('plus')}Add user</button></div>
+    <p class="hint" style="margin:0 0 12px"><b>Add user</b> creates a ready-to-use login (no email needed) – share the email and password with the person. People can also sign up on the login screen; they appear here as <b>pending</b> until you activate them. The database enforces every limit, so a user cannot get around it.</p>
+    <div class="grid cols-2">${profiles.map((p) => `<div class="card">
+      <h3>${esc(p.full_name || p.email)} ${p.active ? `<span class="pill Delivered">active</span>` : `<span class="pill Pending">pending</span>`}</h3>
+      <div class="muted" style="font-size:13px;margin:-6px 0 10px">${esc(p.email)}</div>
+      <div class="brow"><span>Role</span><b>${esc(p.role)}</b></div>
+      <div class="brow"><span>Finance</span><span>${['admin', 'manager'].includes(p.role) || p.perms?.finance ? 'visible' : 'hidden'}</span></div>
+      <div class="brow"><span>Stores</span><span class="wrap" style="text-align:right">${p.role === 'admin' ? 'All stores' : (mem[p.id] || []).map((m) => esc(S.stores.find((s) => s.id === m.store_id)?.name || '?')).join(', ') || 'None'}</span></div>
+      ${p.id !== S.profile.id ? `<div class="chip-row" style="margin-top:10px"><button class="btn sm" data-ue="${p.id}">${icon('edit')}Edit access</button><button class="btn sm" data-upw="${p.id}">Set password</button></div>` : '<div class="hint" style="margin-top:8px">This is you.</div>'}
+    </div>`).join('')}</div>`;
+  $('#u-add', el).addEventListener('click', () => {
+    const m = modal({
+      title: 'Add user',
+      body: `<div class="form-grid">
+        ${field('Full name', inp('full_name', '', 'required'), 'span2')}
+        ${field('Email (their login)', inp('email', '', 'type="email" required autocomplete="off"'))}
+        ${field('Password (min 6 characters)', inp('password', genPassword(), 'required autocomplete="off"'))}
+        ${field('Role', sel('role', Object.keys(ROLE_HELP).map((r) => [r, r[0].toUpperCase() + r.slice(1)]), 'staff'))}
+        <label class="check" style="align-self:end"><input type="checkbox" name="finance"> Can see finance</label>
+        <div class="hint span2" id="rh">${esc(ROLE_HELP.staff)}</div>
+        <div class="span2 field" style="font-size:13px;color:var(--muted);font-weight:600">Stores</div>
+        ${S.stores.map((s) => `<label class="check"><input type="checkbox" name="store_${s.id}" ${s.id === S.storeId ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}
+      </div>`,
+      saveText: 'Create user',
+      onSave: async (f) => {
+        const r = await adminUsers({ action: 'create', email: f.email, password: f.password, full_name: f.full_name, role: f.role, finance: f.finance, stores: S.stores.filter((s) => f['store_' + s.id]).map((s) => s.id) });
+        if (!r) return false;
+        L.toast(`User created – share the login: ${f.email}`); usersView(el);
+      },
+    });
+    m.form.role.addEventListener('change', (e) => ($('#rh', m.root).textContent = ROLE_HELP[e.target.value]));
+  });
+  $$('[data-upw]', el).forEach((b) => b.addEventListener('click', () => {
+    const p = profiles.find((x) => x.id === b.dataset.upw);
+    modal({
+      title: `New password – ${p.full_name || p.email}`,
+      body: field('New password (min 6 characters)', inp('password', genPassword(), 'required autocomplete="off"')) + '<p class="hint">Copy it before saving and share it with the user.</p>',
+      onSave: async (f) => { const r = await adminUsers({ action: 'set_password', user_id: p.id, password: f.password }); if (!r) return false; L.toast('Password changed'); },
+    });
+  }));
+  $$('[data-ue]', el).forEach((b) => b.addEventListener('click', () => {
+    const p = profiles.find((x) => x.id === b.dataset.ue);
+    const mine = new Set((mem[p.id] || []).map((m) => m.store_id));
+    const m = modal({
+      title: `Access – ${p.full_name || p.email}`,
+      body: `<div class="grid" style="gap:12px">
+        ${field('Role', sel('role', Object.keys(ROLE_HELP).map((r) => [r, r[0].toUpperCase() + r.slice(1)]), p.role))}
+        <div class="hint" id="rh">${esc(ROLE_HELP[p.role])}</div>
+        <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Account active (can sign in and see data)</label>
+        <label class="check"><input type="checkbox" name="finance" ${p.perms?.finance ? 'checked' : ''}> Can see finance (settlements, payments, ads, P&amp;L) – staff &amp; viewers</label>
+        <div class="field" style="font-size:13px;color:var(--muted);font-weight:600">Stores this user can access</div>
+        ${S.stores.map((s) => `<label class="check"><input type="checkbox" name="store_${s.id}" ${mine.has(s.id) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}
+      </div>`,
+      extraLeft: `<button type="button" class="btn danger" id="ud">${icon('trash')}Remove user</button>`,
+      onSave: async (f) => {
+        const { error } = await L.sb.from('profiles').update({ role: f.role, active: f.active, perms: { ...(p.perms || {}), finance: f.finance } }).eq('id', p.id);
+        if (error) { L.toast(L.friendlyError(error), true); return false; }
+        const want = S.stores.filter((s) => f['store_' + s.id]).map((s) => s.id);
+        const add = want.filter((id) => !mine.has(id)).map((store_id) => ({ store_id, user_id: p.id }));
+        const del = [...mine].filter((id) => !want.includes(id));
+        if (add.length) { const r = await L.sb.from('store_members').insert(add); if (r.error) L.toast(L.friendlyError(r.error), true); }
+        if (del.length) { const r = await L.sb.from('store_members').delete().eq('user_id', p.id).in('store_id', del); if (r.error) L.toast(L.friendlyError(r.error), true); }
+        L.toast('Access updated'); usersView(el);
+      },
+    });
+    m.form.role.addEventListener('change', (e) => ($('#rh', m.root).textContent = ROLE_HELP[e.target.value]));
+    $('#ud', m.root).addEventListener('click', async () => {
+      if (!confirm(`Delete the account ${p.email}? They will not be able to sign in again.`)) return;
+      const r = await adminUsers({ action: 'delete', user_id: p.id });
+      if (!r) return;
+      m.close(); L.toast('User removed'); usersView(el);
+    });
+  }));
+}
+
+function storesView(el) {
+  el.innerHTML = `<div class="toolbar"><button class="btn primary" id="sn">${icon('plus')}New store</button></div>
+    <div class="grid cols-2">${S.stores.map((s) => `<div class="card"><h3>${esc(s.name)} ${s.id === S.storeId ? '<span class="pill Delivered">open</span>' : ''}</h3>
+      <div class="muted" style="font-size:13px">${esc([s.address, s.phone, s.seller_id && 'Seller ' + s.seller_id].filter(Boolean).join(' · ') || 'No details')}</div>
+      <div class="chip-row" style="margin-top:10px">${s.id !== S.storeId ? `<button class="btn sm" data-sw="${s.id}">Switch to this store</button>` : ''}<button class="btn sm danger" data-sd="${s.id}">${icon('trash')}Delete</button></div></div>`).join('')}</div>`;
+  $('#sn').addEventListener('click', () => storeForm());
+  $$('[data-sw]', el).forEach((b) => b.addEventListener('click', async () => { S.storeId = b.dataset.sw; localStorage.setItem('ledger.store', S.storeId); await L.refresh(); }));
+  $$('[data-sd]', el).forEach((b) => b.addEventListener('click', async () => {
+    const s = S.stores.find((x) => x.id === b.dataset.sd);
+    const typed = prompt(`This permanently deletes "${s.name}" and ALL its orders, products, vendors and finance records.\n\nType the store name to confirm:`);
+    if (typed !== s.name) return typed !== null && L.toast('Name did not match – nothing deleted', true);
+    const { error } = await L.sb.from('stores').delete().eq('id', s.id);
+    if (error) return L.toast(L.friendlyError(error), true);
+    L.toast('Store deleted'); await L.boot();
+  }));
+}
+
+function storeForm() {
+  modal({
+    title: 'New store',
+    body: `<div class="form-grid">${field('Store name', inp('name', '', 'required'), 'span2')}${field('Address', inp('address'), 'span2')}${field('Phone', inp('phone'))}${field('Daraz seller ID', inp('seller_id'))}
+      <label class="check span2"><input type="checkbox" name="copy" checked> Copy fee settings from the current store</label></div>`,
+    onSave: async (f) => {
+      if (!f.name) { L.toast('Name is required', true); return false; }
+      const row = { name: f.name, address: f.address || null, phone: f.phone || null, seller_id: f.seller_id || null };
+      if (f.copy && L.store()) row.settings = L.settings();
+      const { data, error } = await L.sb.from('stores').insert(row).select().single();
+      if (error) { L.toast(L.friendlyError(error), true); return false; }
+      S.storeId = data.id; localStorage.setItem('ledger.store', data.id);
+      L.toast('Store created'); await L.boot();
+    },
+  });
+}
+
+window.Views = { dashboard, orders, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm };
+})();
