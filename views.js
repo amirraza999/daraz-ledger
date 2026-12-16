@@ -478,13 +478,14 @@ function purchases(el) {
     .sort((a, b) => (b.order_date || '').localeCompare(a.order_date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
   const tot = { bought: sum(shown, lineTotal), paid: sum(shown.filter((o) => o.vendor_paid === 'Paid'), lineTotal), pending: sum(shown.filter((o) => o.vendor_paid !== 'Paid'), lineTotal), units: sum(shown, 'qty') };
   const byDay = groupBy(shown, (o) => o.order_date || '');
+  const psum = purchaseSummary(shown);
   const vName = (id) => D.vendorById[id]?.name || '—';
   const pName = (id) => D.productById[id]?.name || '(product removed)';
 
   el.innerHTML = `
   <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · purchases from vendors</div>
     <h1 style="margin:4px 0 2px">Purchases</h1><p class="faint" style="margin:0">Every product you buy, the day you buy it – with the vendor, price and whether it is paid.</p></div>
-    <div class="chip-row">${canW ? `<button class="btn primary" id="pu-add">${icon('plus')}Add purchase</button>` : ''}<button class="btn" id="pu-csv">${icon('down')}Export</button></div></div>
+    <div class="chip-row">${canW ? `<button class="btn primary" id="pu-add">${icon('plus')}Add purchase</button>` : ''}<button class="btn" id="pu-csv">${icon('dl')}Export</button></div></div>
   <div class="toolbar" style="margin-top:12px">
     ${sel('pu-vendor', [['', 'All vendors'], ...D.vendors.map((v) => [v.id, v.name])], purVendor).replace('name="pu-vendor"', 'id="pu-vendor" style="width:auto"')}
     ${sel('pu-month', [['', 'All months'], ...mkeys.map((k) => [k, monthLabel(k)])], purMonth).replace('name="pu-month"', 'id="pu-month" style="width:auto"')}
@@ -500,6 +501,11 @@ function purchases(el) {
     <div class="table-wrap"><table><thead><tr><th>Month</th><th class="r">Lines</th><th class="r">Units</th><th class="r">Purchased</th><th class="r">Paid</th><th class="r">Pending</th>${fin ? '<th class="r">Transferred</th>' : ''}</tr></thead><tbody>
     ${mkeys.map((k) => { const b = months[k]; return `<tr class="click ${k === purMonth ? 'on' : ''}" data-pm="${k}" style="cursor:pointer"><td><b>${monthLabel(k)}</b>${b.noCost ? ` <span class="faint" style="font-size:12px">· ${b.noCost} without price</span>` : ''}</td><td class="r num">${b.lines}</td><td class="r num">${b.units}</td><td class="r num"><b>${money(b.bought)}</b></td><td class="r num good">${money(b.paidLines)}</td><td class="r num ${b.pending ? 'bad' : ''}">${money(b.pending)}</td>${fin ? `<td class="r num">${money(b.transferred)}</td>` : ''}</tr>`; }).join('') || `<tr><td colspan="7" class="faint">No purchases yet.</td></tr>`}
     </tbody></table></div></div>
+
+  <div class="card" style="margin-top:14px"><div class="section-title" style="margin-top:0"><h3>What you bought ${purMonth ? 'in ' + monthLabel(purMonth) : '(all time)'}</h3><span class="faint">product totals</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Times</th><th class="r">Avg price</th><th class="r">Total</th></tr></thead><tbody>
+    ${psum.products.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="r num">${x.units}</td><td class="r num faint">${x.lines}</td><td class="r num faint">${money(x.total / (x.units || 1))}</td><td class="r num"><b>${money(x.total)}</b></td></tr>`).join('') || emptyRow(5)}
+    </tbody><tfoot><tr><td>Total</td><td class="r num">${psum.units}</td><td class="r num">${psum.lines}</td><td></td><td class="r num">${money(psum.total)}</td></tr></tfoot></table></div></div>
 
   <div class="section-title"><h3>${purMonth ? monthLabel(purMonth) : 'All purchases'} – day by day</h3>${canW && shown.some((o) => o.vendor_paid !== 'Paid') ? `<button class="btn sm" id="pu-payall">${icon('check')}Mark all shown as Paid</button>` : ''}</div>
   ${Object.keys(byDay).sort().reverse().map((d) => { const rows = byDay[d]; return `
@@ -529,9 +535,7 @@ function purchases(el) {
     if (error) return L.toast(L.friendlyError(error), true);
     await L.loadStoreData(); L.renderView(); L.toast('Marked as Paid');
   });
-  $('#pu-csv', el).addEventListener('click', () => L.downloadCSV('purchases', shown.map((o) => ({
-    Date: o.order_date, Product: pName(o.product_id), Variant: o.variant || '', Vendor: vName(o.vendor_id), Qty: o.qty,
-    'Unit price': o.unit_cost ?? '', Total: lineTotal(o), Status: o.vendor_paid, Notes: o.notes || '' }))));
+  $('#pu-csv', el).addEventListener('click', () => purchaseExport());
 }
 
 // Add / edit purchases. A new purchase can hold several products (one line each);
@@ -651,7 +655,7 @@ function priceList(el) {
   el.innerHTML = `
   <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · what each product costs you</div>
     <h1 style="margin:4px 0 2px">Price list</h1><p class="faint" style="margin:0">Set a price once – every new purchase fills it in. Type the quantity and tap <b>Buy</b>.</p></div>
-    <div class="chip-row">${L.canWrite('orders') ? `<button class="btn primary" id="pl-buy-sel" disabled>${icon('cart')}Buy selected <span id="pl-n"></span></button>` : ''}<button class="btn" id="pl-csv">${icon('down')}Export</button></div></div>
+    <div class="chip-row">${L.canWrite('orders') ? `<button class="btn primary" id="pl-buy-sel" disabled>${icon('cart')}Buy selected <span id="pl-n"></span></button>` : ''}<button class="btn" id="pl-csv">${icon('dl')}Export</button></div></div>
   <div class="grid kpis stagger" style="margin-top:12px">
     ${kpi('Products', all.length, 'active in this store')}
     ${kpi('With a price', all.length - missing, 'ready to auto-fill', 'good')}
@@ -716,7 +720,7 @@ function riders(el) {
   el.innerHTML = `
   <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · Daraz rider / pickup payments</div>
     <h1 style="margin:4px 0 2px">Rider payments</h1><p class="faint" style="margin:0">What you pay the rider for parcels (FBM). Enter parcels × rate – the total is worked out for you and used in profit.</p></div>
-    <div class="chip-row">${canW ? `<button class="btn primary" id="rd-add">${icon('plus')}Add rider payment</button>` : ''}<button class="btn" id="rd-csv">${icon('down')}Export</button></div></div>
+    <div class="chip-row">${canW ? `<button class="btn primary" id="rd-add">${icon('plus')}Add rider payment</button>` : ''}<button class="btn" id="rd-csv">${icon('dl')}Export</button></div></div>
   <div class="grid kpis stagger" style="margin-top:12px">
     ${kpi(`${monthLabel(thisM)}`, money(tm.amount), `${tm.parcels} parcels · ${tm.n} payments`, 'hero')}
     ${kpi(riderMonth ? `Paid in ${monthLabel(riderMonth)}` : 'Paid (all time)', money(tot.amount), `${tot.parcels} parcels`)}
@@ -776,6 +780,188 @@ function riderForm(r = null) {
   $('#rd-del', m.root)?.addEventListener('click', async () => { if (await L.remove('rider_payments', r.id)) { m.close(); await L.loadStoreData(); L.renderView(); } });
 }
 
+
+// =========================================================== PURCHASE EXPORT
+// Pick a date range / vendor / status, see the totals, then download a printable report (PDF) or Excel files (CSV).
+function purchaseExport() {
+  const D = S.data;
+  const ym = (d) => d.toISOString().slice(0, 7);
+  const now = new Date(today() + 'T00:00:00');
+  const monthEnd = (k) => { const [y, m] = k.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+  const lastM = ym(new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 1)));
+  const dates = D.orders.map((o) => o.order_date).filter(Boolean).sort();
+  const first = dates[0] || today(), last = dates[dates.length - 1] || today();
+  const init = purMonth ? [purMonth + '-01', monthEnd(purMonth)] : [first, last];
+  const quick = [['all', 'Everything', first, last], ['tm', 'This month', today().slice(0, 7) + '-01', monthEnd(today().slice(0, 7))], ['lm', 'Last month', lastM + '-01', monthEnd(lastM)], ['ty', 'This year', today().slice(0, 4) + '-01-01', today().slice(0, 4) + '-12-31']];
+  const m = modal({
+    title: 'Export purchases', wide: true,
+    body: `<div class="form-grid">
+      <div class="span2 chip-row" style="justify-content:flex-start">${quick.map(([k, l]) => `<button type="button" class="btn sm" data-q="${k}">${l}</button>`).join('')}</div>
+      ${field('From', inp('from', init[0], 'type="date"'))}
+      ${field('To', inp('to', init[1], 'type="date"'))}
+      ${field('Vendor', sel('vendor', [['', 'All vendors'], ...D.vendors.map((v) => [v.id, v.name])], purVendor))}
+      ${field('Payment', sel('paid', [['', 'Paid + pending'], ['Paid', 'Only paid'], ['Pending', 'Only pending']], ''))}
+      <div class="span2 card" id="ex-sum" style="padding:12px 14px"></div>
+      <div class="span2"><div class="faint" style="font-size:13px;margin-bottom:8px">Download</div>
+        <div class="chip-row" style="justify-content:flex-start">
+          <button type="button" class="btn primary" id="ex-pdf">${icon('dl')}Report – PDF / print</button>
+          <button type="button" class="btn" id="ex-detail">${icon('dl')}Excel – every purchase</button>
+          <button type="button" class="btn" id="ex-month">${icon('dl')}Excel – month totals</button>
+          <button type="button" class="btn" id="ex-prod">${icon('dl')}Excel – product totals</button></div>
+        <p class="hint" style="margin-top:8px">The PDF report has the totals, a month table, a product table and every purchase day by day. Excel files open in Excel or Google Sheets.</p></div>
+    </div>`,
+  });
+  const g = (n) => $(`[name=${n}]`, m.root);
+  const pick = () => {
+    const from = g('from').value || '0000', to = g('to').value || '9999', v = g('vendor').value, pd = g('paid').value;
+    return D.orders.filter((o) => (o.order_date || '') >= from && (o.order_date || '') <= to && (!v || o.vendor_id === v) && (!pd || (pd === 'Paid' ? o.vendor_paid === 'Paid' : o.vendor_paid !== 'Paid')))
+      .sort((a, b) => (a.order_date || '').localeCompare(b.order_date || '') || (a.created_at || '').localeCompare(b.created_at || ''));
+  };
+  const show = () => {
+    const r = purchaseSummary(pick());
+    $('#ex-sum', m.root).innerHTML = r.lines ? `<div style="display:flex;flex-wrap:wrap;gap:18px"><div><div class="faint" style="font-size:12px">Lines</div><b>${r.lines}</b></div><div><div class="faint" style="font-size:12px">Quantity</div><b>${r.units} pcs</b></div><div><div class="faint" style="font-size:12px">Total</div><b>${money(r.total)}</b></div><div><div class="faint" style="font-size:12px">Paid</div><b class="good">${money(r.paid)}</b></div><div><div class="faint" style="font-size:12px">Pending</div><b class="${r.pending ? 'bad' : ''}">${money(r.pending)}</b></div><div><div class="faint" style="font-size:12px">Months</div><b>${r.months.length}</b></div></div>` : '<span class="faint">No purchases in this range.</span>';
+  };
+  ['from', 'to', 'vendor', 'paid'].forEach((n) => g(n).addEventListener('change', show));
+  $$('[data-q]', m.root).forEach((b) => b.addEventListener('click', () => { const q = quick.find((x) => x[0] === b.dataset.q); g('from').value = q[2]; g('to').value = q[3]; show(); }));
+  show();
+  const tag = () => `${g('from').value}_to_${g('to').value}`;
+  const pName = (id) => D.productById[id]?.name || '(removed product)';
+  const vName = (id) => D.vendorById[id]?.name || '';
+  $('#ex-detail', m.root).addEventListener('click', () => L.downloadCSV(`purchases_${tag()}`, pick().map((o) => ({
+    Date: o.order_date, Month: monthLabel(monthKey(o.order_date)), Product: pName(o.product_id), Variant: o.variant || '', Vendor: vName(o.vendor_id),
+    Qty: o.qty, 'Price per unit': o.unit_cost ?? '', Total: +(num(o.qty) * num(o.unit_cost)).toFixed(2), Payment: o.vendor_paid, 'Bought for': o.purpose, Notes: o.notes || '' }))));
+  $('#ex-month', m.root).addEventListener('click', () => { const r = purchaseSummary(pick()); L.downloadCSV(`purchases-by-month_${tag()}`, [...r.months.map((x) => ({ Month: monthLabel(x.k), Lines: x.lines, Qty: x.units, Total: +x.total.toFixed(2), Paid: +x.paid.toFixed(2), Pending: +x.pending.toFixed(2) })),
+    { Month: 'TOTAL', Lines: r.lines, Qty: r.units, Total: +r.total.toFixed(2), Paid: +r.paid.toFixed(2), Pending: +r.pending.toFixed(2) }]); });
+  $('#ex-prod', m.root).addEventListener('click', () => { const r = purchaseSummary(pick()); L.downloadCSV(`purchases-by-product_${tag()}`, [...r.products.map((x) => ({ Product: x.name, Qty: x.units, 'Times bought': x.lines, 'Average price': +(x.total / (x.units || 1)).toFixed(2), Total: +x.total.toFixed(2), 'First bought': x.first, 'Last bought': x.last })),
+    { Product: 'TOTAL', Qty: r.units, 'Times bought': r.lines, 'Average price': '', Total: +r.total.toFixed(2), 'First bought': '', 'Last bought': '' }]); });
+  $('#ex-pdf', m.root).addEventListener('click', () => purchaseReport(pick(), { from: g('from').value, to: g('to').value, vendor: vName(g('vendor').value) || 'All vendors', paid: g('paid').selectedOptions[0].textContent }));
+}
+function purchaseSummary(rows) {
+  const D = S.data; const t = (o) => num(o.qty) * num(o.unit_cost);
+  const months = {}, prods = {};
+  for (const o of rows) {
+    const k = monthKey(o.order_date); const mm = (months[k] ||= { k, lines: 0, units: 0, total: 0, paid: 0, pending: 0 });
+    mm.lines++; mm.units += num(o.qty); mm.total += t(o); if (o.vendor_paid === 'Paid') mm.paid += t(o); else mm.pending += t(o);
+    const name = D.productById[o.product_id]?.name || '(removed product)';
+    const p = (prods[name] ||= { name, lines: 0, units: 0, total: 0, first: o.order_date, last: o.order_date });
+    p.lines++; p.units += num(o.qty); p.total += t(o); if (o.order_date < p.first) p.first = o.order_date; if (o.order_date > p.last) p.last = o.order_date;
+  }
+  return { lines: rows.length, units: sum(rows, 'qty'), total: sum(rows, t), paid: sum(rows.filter((o) => o.vendor_paid === 'Paid'), t), pending: sum(rows.filter((o) => o.vendor_paid !== 'Paid'), t),
+    months: Object.values(months).sort((a, b) => a.k.localeCompare(b.k)), products: Object.values(prods).sort((a, b) => b.total - a.total) };
+}
+function purchaseReport(rows, f) {
+  const D = S.data; const r = purchaseSummary(rows);
+  if (!rows.length) return L.toast('Nothing to export', true);
+  const t = (o) => num(o.qty) * num(o.unit_cost);
+  const st = L.store();
+  const byMonth = groupBy(rows, (o) => monthKey(o.order_date));
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>Purchases ${esc(f.from)} – ${esc(f.to)}</title><style>
+    *{box-sizing:border-box} body{font:13px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#111827;margin:28px}
+    h1{font-size:22px;margin:0} h2{font-size:15px;margin:26px 0 8px;padding-bottom:4px;border-bottom:2px solid #111827}
+    .sub{color:#6b7280;margin:2px 0 16px} .kp{display:flex;gap:10px;flex-wrap:wrap} .kp div{border:1px solid #e5e7eb;border-radius:10px;padding:8px 12px;min-width:120px}
+    .kp small{display:block;color:#6b7280;font-size:11px;text-transform:uppercase;letter-spacing:.04em} .kp b{font-size:16px}
+    table{width:100%;border-collapse:collapse;margin-top:4px} th,td{padding:5px 8px;border-bottom:1px solid #e5e7eb;text-align:left;vertical-align:top}
+    th{background:#f3f4f6;font-size:11px;text-transform:uppercase;letter-spacing:.03em} .r{text-align:right;font-variant-numeric:tabular-nums}
+    tfoot td{font-weight:700;border-top:2px solid #111827;background:#f9fafb} .mh td{background:#eef2ff;font-weight:700} .muted{color:#6b7280} .pend{color:#b91c1c} .ok{color:#047857}
+    .bar{position:fixed;top:0;left:0;right:0;background:#111827;color:#fff;padding:10px 16px;display:flex;gap:10px;align-items:center} .bar button{font:inherit;padding:6px 14px;border-radius:8px;border:0;cursor:pointer}
+    @media print{.bar{display:none} body{margin:12mm} h2{break-after:avoid} tr{break-inside:avoid}} @media screen{body{padding-top:44px}}
+  </style></head><body>
+  <div class="bar"><b style="flex:1">Purchase report</b><button onclick="print()">Save as PDF / Print</button><button onclick="close()">Close</button></div>
+  <h1>${esc(st?.name || '')} – Purchase report</h1>
+  <div class="sub">${esc(dateLabel(f.from))} to ${esc(dateLabel(f.to))} · ${esc(f.vendor)} · ${esc(f.paid)} · made ${esc(dateLabel(today()))}</div>
+  <div class="kp"><div><small>Total bought</small><b>${money(r.total)}</b></div><div><small>Quantity</small><b>${r.units} pcs</b></div><div><small>Purchase lines</small><b>${r.lines}</b></div><div><small>Paid</small><b class="ok">${money(r.paid)}</b></div><div><small>Pending</small><b class="${r.pending ? 'pend' : ''}">${money(r.pending)}</b></div></div>
+  <h2>Month by month</h2>
+  <table><thead><tr><th>Month</th><th class="r">Lines</th><th class="r">Qty</th><th class="r">Total</th><th class="r">Paid</th><th class="r">Pending</th></tr></thead><tbody>
+  ${r.months.map((x) => `<tr><td>${monthLabel(x.k)}</td><td class="r">${x.lines}</td><td class="r">${x.units}</td><td class="r"><b>${money(x.total)}</b></td><td class="r">${money(x.paid)}</td><td class="r ${x.pending ? 'pend' : ''}">${money(x.pending)}</td></tr>`).join('')}
+  </tbody><tfoot><tr><td>Total</td><td class="r">${r.lines}</td><td class="r">${r.units}</td><td class="r">${money(r.total)}</td><td class="r">${money(r.paid)}</td><td class="r">${money(r.pending)}</td></tr></tfoot></table>
+  <h2>Product totals</h2>
+  <table><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Avg price</th><th class="r">Total</th><th>Last bought</th></tr></thead><tbody>
+  ${r.products.map((x) => `<tr><td>${esc(x.name)}</td><td class="r">${x.units}</td><td class="r">${money(x.total / (x.units || 1), 2)}</td><td class="r"><b>${money(x.total)}</b></td><td class="muted">${dateLabel(x.last)}</td></tr>`).join('')}
+  </tbody><tfoot><tr><td>Total</td><td class="r">${r.units}</td><td></td><td class="r">${money(r.total)}</td><td></td></tr></tfoot></table>
+  <h2>Every purchase</h2>
+  <table><thead><tr><th>Date</th><th>Product</th><th>Vendor</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th><th>Payment</th></tr></thead><tbody>
+  ${Object.keys(byMonth).sort().map((k) => { const rs = byMonth[k]; return `<tr class="mh"><td colspan="3">${monthLabel(k)}</td><td class="r">${sum(rs, 'qty')}</td><td></td><td class="r">${money(sum(rs, t))}</td><td></td></tr>` +
+    rs.map((o) => `<tr><td>${dateLabel(o.order_date)}</td><td>${esc(D.productById[o.product_id]?.name || '')}${o.variant ? ` <span class="muted">(${esc(o.variant)})</span>` : ''}${o.notes ? `<div class="muted" style="font-size:11px">${esc(o.notes)}</div>` : ''}</td><td>${esc(D.vendorById[o.vendor_id]?.name || '')}</td><td class="r">${o.qty}</td><td class="r">${o.unit_cost == null ? '—' : money(o.unit_cost, 2)}</td><td class="r">${money(t(o))}</td><td class="${o.vendor_paid === 'Paid' ? 'ok' : 'pend'}">${esc(o.vendor_paid)}</td></tr>`).join(''); }).join('')}
+  </tbody><tfoot><tr><td colspan="3">Grand total</td><td class="r">${r.units}</td><td></td><td class="r">${money(r.total)}</td><td></td></tr></tfoot></table>
+  </body></html>`;
+  const w = window.open('', '_blank');
+  if (!w) { // popup blocked – download the report as a file instead
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' })); a.download = `purchase-report-${f.from}-to-${f.to}.html`; a.click(); return;
+  }
+  w.document.open(); w.document.write(html); w.document.close();
+}
+
+// =========================================================== AD SPEND
+const AD_PLATFORMS = ['Daraz Sponsored', 'Facebook / Instagram', 'TikTok', 'Google', 'Other'];
+function adSpend(el) {
+  const D = S.data; const canW = L.canWrite('ad_spend');
+  const rows = [...D.ads].sort((a, b) => (b.month || '').localeCompare(a.month || ''));
+  const months = {};
+  for (const r of rows) { const k = monthKey(r.month); const b = (months[k] ||= { k, amount: 0, orders: 0, sales: 0, n: 0, plats: new Set() }); b.amount += num(r.amount); b.orders += num(r.orders); b.sales += num(r.sales); b.n++; if (r.platform) b.plats.add(r.platform); }
+  const mk = Object.keys(months).sort().reverse();
+  const thisK = today().slice(0, 7); const tm = months[thisK] || { amount: 0, orders: 0, sales: 0 };
+  const tot = { amount: sum(rows, 'amount'), orders: sum(rows, 'orders'), sales: sum(rows, 'sales') };
+  const active = mk.filter((k) => months[k].amount > 0);
+  const byPlat = groupBy(rows, (r) => r.platform || 'Not set');
+  el.innerHTML = `
+  <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · advertising</div>
+    <h1 style="margin:4px 0 2px">Ad spend</h1><p class="faint" style="margin:0">Add what you spend on ads each month and how many orders they brought. It is taken out of your profit.</p></div>
+    <div class="chip-row">${canW ? `<button class="btn primary" id="ad-add">${icon('plus')}Add ad spend</button>` : ''}<button class="btn" id="ad-csv">${icon('dl')}Export</button></div></div>
+  <div class="grid kpis stagger" style="margin-top:12px">
+    ${kpi(monthLabel(thisK), money(tm.amount), tm.orders ? `${tm.orders} orders · ${money(tm.amount / tm.orders)} each` : 'nothing added yet', 'hero')}
+    ${kpi('Spent (all time)', money(tot.amount), `${tot.orders} orders from ads`)}
+    ${kpi('Cost per order', tot.orders ? money(tot.amount / tot.orders) : '—', 'ad spend ÷ orders from ads')}
+    ${kpi('Monthly average', money(active.length ? tot.amount / active.length : 0), `${active.length} months with ads`)}
+  </div>
+  <div class="card" style="margin-top:14px"><div class="section-title" style="margin-top:0"><h3>Spend by month</h3></div><div style="height:220px"><canvas id="ad-chart"></canvas></div></div>
+  <div class="grid cols-2" style="margin-top:14px;align-items:start">
+    <div class="card"><div class="section-title" style="margin-top:0"><h3>Month by month</h3></div>
+      <div class="table-wrap"><table><thead><tr><th>Month</th><th class="r">Spent</th><th class="r">Orders</th><th class="r">Per order</th><th class="r">Ad sales</th><th class="r">ROAS</th></tr></thead><tbody>
+      ${mk.map((k) => { const b = months[k]; return `<tr><td><b>${monthLabel(k)}</b>${b.plats.size ? `<div class="faint" style="font-size:12px">${esc([...b.plats].join(', '))}</div>` : ''}</td><td class="r num"><b>${money(b.amount)}</b></td><td class="r num">${b.orders || '—'}</td><td class="r num faint">${b.orders ? money(b.amount / b.orders) : '—'}</td><td class="r num">${b.sales ? money(b.sales) : '—'}</td><td class="r num">${b.sales && b.amount ? (b.sales / b.amount).toFixed(1) + '×' : '—'}</td></tr>`; }).join('') || emptyRow(6, 'No ad spend yet.')}
+      </tbody><tfoot><tr><td>Total</td><td class="r num">${money(tot.amount)}</td><td class="r num">${tot.orders}</td><td class="r num">${tot.orders ? money(tot.amount / tot.orders) : '—'}</td><td class="r num">${tot.sales ? money(tot.sales) : '—'}</td><td class="r num">${tot.sales && tot.amount ? (tot.sales / tot.amount).toFixed(1) + '×' : '—'}</td></tr></tfoot></table></div></div>
+    <div class="card"><div class="section-title" style="margin-top:0"><h3>Entries</h3><span class="faint">by platform</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Month</th><th>Platform</th><th class="r">Spent</th><th class="r">Orders</th><th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td>${monthLabel(monthKey(r.month))}</td><td>${esc(r.platform || '—')}${r.notes ? `<div class="faint" style="font-size:12px">${esc(r.notes)}</div>` : ''}</td><td class="r num">${money(r.amount)}</td><td class="r num">${r.orders ?? '—'}</td><td>${canW ? editBtn(`data-ae="${r.id}"`) : ''}</td></tr>`).join('') || emptyRow(5)}
+      </tbody></table></div>
+      ${Object.keys(byPlat).length > 1 ? `<div class="faint" style="margin-top:10px;font-size:13px">${Object.entries(byPlat).map(([p, rs]) => `${esc(p)}: <b>${money(sum(rs, 'amount'))}</b>`).join(' · ')}</div>` : ''}</div>
+  </div>`;
+  const keys = [...mk].reverse(); const c = L.chartColors();
+  if (keys.length) L.makeChart($('#ad-chart', el), { type: 'bar', data: { labels: keys.map(monthLabel), datasets: [{ label: 'Ad spend', data: keys.map((k) => months[k].amount), backgroundColor: c.accent, borderRadius: 7, yAxisID: 'y' }, { type: 'line', label: 'Orders', data: keys.map((k) => months[k].orders), borderColor: c.accent2, backgroundColor: c.accent2, tension: .35, yAxisID: 'y2' }] },
+    options: { maintainAspectRatio: false, scales: { y: { beginAtZero: true }, y2: { beginAtZero: true, position: 'right', grid: { display: false } } } } });
+  $('#ad-add', el)?.addEventListener('click', () => adForm());
+  $$('[data-ae]', el).forEach((b) => b.addEventListener('click', () => adForm(D.ads.find((r) => r.id === b.dataset.ae))));
+  $('#ad-csv', el).addEventListener('click', () => L.downloadCSV('ad-spend', [...rows].reverse().map((r) => ({ Month: monthLabel(monthKey(r.month)), Platform: r.platform || '', 'Amount spent': r.amount, 'Orders from ads': r.orders ?? '', 'Cost per order': r.orders ? +(num(r.amount) / r.orders).toFixed(2) : '', 'Sales from ads': r.sales ?? '', Notes: r.notes || '' }))));
+}
+function adForm(r = null) {
+  const D = S.data; const isNew = !r;
+  const lastPlat = [...D.ads].sort((a, b) => (b.month || '').localeCompare(a.month || '')).find((x) => x.platform)?.platform || 'Daraz Sponsored';
+  r = r || { month: today().slice(0, 7) + '-01', platform: lastPlat };
+  const m = modal({
+    title: isNew ? 'Add ad spend' : 'Edit ad spend',
+    body: `<div class="form-grid">
+      ${field('Month', inp('month', (r.month || '').slice(0, 7), 'type="month" required'))}
+      ${field('Platform', sel('platform', AD_PLATFORMS.map((p) => [p, p]), r.platform || 'Daraz Sponsored'))}
+      ${field('Amount spent', inp('amount', r.amount, 'type="number" min="0" step="0.01" required inputmode="decimal"'))}
+      ${field('Orders from ads', inp('orders', r.orders, 'type="number" min="0" step="1" inputmode="numeric" placeholder="optional"'))}
+      ${field('Sales from ads (Rs)', inp('sales', r.sales, 'type="number" min="0" step="0.01" inputmode="decimal" placeholder="optional – for ROAS"'))}
+      ${field('Notes', inp('notes', r.notes, 'placeholder="campaign, product…"'))}
+      <p class="hint span2" id="ad-hint"></p></div>`,
+    extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="ad-del">${icon('trash')}Delete</button>` : '',
+    onSave: async (f) => {
+      const amount = nOrNull(f.amount);
+      if (!f.month || amount == null) { L.toast('Month and amount are required', true); return false; }
+      const row = { store_id: S.storeId, month: f.month + '-01', platform: f.platform || null, amount, orders: f.orders === '' ? null : parseInt(f.orders), sales: nOrNull(f.sales), notes: f.notes || null };
+      const dup = isNew && D.ads.find((x) => (x.month || '').slice(0, 7) === f.month && (x.platform || '') === (f.platform || ''));
+      if (dup && !confirm(`${monthLabel(f.month)} ${f.platform} already has ${money(dup.amount)}. Add this as another entry? (Cancel = edit the existing one instead)`)) { m.close(); adForm(dup); return false; }
+      if (!(await L.save('ad_spend', row, r.id))) return false;
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+  const g = (n) => $(`[name=${n}]`, m.root);
+  const hint = () => { const a = num(g('amount').value), o = num(g('orders').value), s = num(g('sales').value); $('#ad-hint', m.root).textContent = [o && a ? `Cost per order ${money(a / o)}` : '', s && a ? `ROAS ${(s / a).toFixed(1)}× (sales ÷ spend)` : ''].filter(Boolean).join(' · '); };
+  ['amount', 'orders', 'sales'].forEach((n) => g(n).addEventListener('input', hint)); hint();
+  $('#ad-del', m.root)?.addEventListener('click', async () => { if (await L.remove('ad_spend', r.id)) { m.close(); await L.loadStoreData(); L.renderView(); } });
+}
 
 // =========================================================== VENDORS
 function vendors(el) {
@@ -861,7 +1047,7 @@ const FIN = {
   rider: { table: 'rider_payments', title: 'Rider payments', date: 'pay_date', add: 'Add rider payment',
     cols: [['pay_date', 'Date', 'date', true], ['rider_name', 'Rider'], ['parcels', 'Parcels', 'int'], ['rate_per_parcel', 'Rate', 'money'], ['amount', 'Amount', 'money', true], ['account', 'Paid from'], ['notes', 'Notes', 'textarea']] },
   ads: { table: 'ad_spend', title: 'Ad spend', date: 'month', add: 'Add month',
-    cols: [['month', 'Month', 'month', true], ['amount', 'Amount spent', 'money', true], ['orders', 'Orders from ads', 'int'], ['notes', 'Notes', 'textarea']] },
+    cols: [['month', 'Month', 'month', true], ['platform', 'Platform'], ['amount', 'Amount spent', 'money', true], ['orders', 'Orders from ads', 'int'], ['sales', 'Sales from ads', 'money'], ['notes', 'Notes', 'textarea']] },
 };
 let finTab = 'settle';
 function finance(el) {
@@ -1307,5 +1493,5 @@ function storeForm() {
   });
 }
 
-window.Views = { dashboard, orders, purchases, pricelist: priceList, riders, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
+window.Views = { dashboard, orders, purchases, pricelist: priceList, riders, ads: adSpend, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
 })();

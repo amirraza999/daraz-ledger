@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '6';
+const APP_VERSION = '7';
 (() => {
 'use strict';
 
@@ -431,6 +431,7 @@ const NAV = [
   ['products', 'Products', 'box'],
   ['vendors', 'Vendors', 'vendor'],
   ['riders', 'Rider payments', 'bike', () => canFinance()],
+  ['ads', 'Ad spend', 'ad', () => canFinance()],
   ['finance', 'Finance', 'money', () => canFinance()],
   ['pnl', 'Profit & Loss', 'chart', () => canFinance()],
   ['calculator', 'FBM / FBD Calculator', 'calc'],
@@ -527,7 +528,7 @@ function renderView() {
   if (!S.storeId) { el.innerHTML = `<div class="card empty">No store is assigned to your account yet.${isAdmin() ? ' <br><br><button class="btn primary" id="mk">Create your first store</button>' : ' Ask the admin to give you access.'}</div>`; $('#mk')?.addEventListener('click', () => V.storeForm()); return; }
   if (!S.data) { el.innerHTML = `<div class="grid kpis">${'<div class="card sk" style="height:118px"></div>'.repeat(8)}</div><div class="grid cols-3" style="margin-top:14px"><div class="card sk" style="height:340px"></div><div class="card sk" style="height:340px"></div></div>`; return; }
   const fn = V[S.view] || V.dashboard;
-  if (['finance', 'pnl', 'riders'].includes(S.view) && !canFinance()) { el.innerHTML = '<div class="card empty">Finance is hidden for your account.</div>'; return; }
+  if (['finance', 'pnl', 'riders', 'ads'].includes(S.view) && !canFinance()) { el.innerHTML = '<div class="card empty">Finance is hidden for your account.</div>'; return; }
   el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
   fn(el);
 }
