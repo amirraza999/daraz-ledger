@@ -534,65 +534,248 @@ function purchases(el) {
     'Unit price': o.unit_cost ?? '', Total: lineTotal(o), Status: o.vendor_paid, Notes: o.notes || '' }))));
 }
 
-// Add / edit one purchase line. Product can be picked or typed (a new name creates the product).
-function purchaseForm(o = null) {
+// Add / edit purchases. A new purchase can hold several products (one line each);
+// picking a product fills its price from the price list, so you only type the quantity.
+function purchaseForm(o = null, preset = null) {
   const D = S.data; const isNew = !o;
-  o = o || { order_date: today(), qty: 1, status: 'Ordered', purpose: 'Daraz', vendor_paid: 'Pending', vendor_id: purVendor || D.vendors.find((v) => v.kind === 'Supplier')?.id };
+  o = o || { order_date: today(), qty: 1, status: 'Ordered', purpose: 'Daraz', vendor_paid: 'Pending', vendor_id: purVendor || lastVendor() };
   const pre = D.productById[o.product_id];
+  const items = isNew ? (preset && preset.length ? preset : [{}]) : [{ product_id: o.product_id, variant: o.variant, qty: o.qty, unit_cost: o.unit_cost }];
+  const itemRow = (it = {}) => `<div class="pi-row">
+      <div class="pi-prod"><input class="input" data-k="product_name" list="pu-products" placeholder="Product – type or pick" autocomplete="off" value="${esc(D.productById[it.product_id]?.name || it.name || '')}">
+        <div class="hint pi-hint"></div></div>
+      <input class="input" data-k="variant" placeholder="Variant" value="${esc(it.variant || '')}">
+      <input class="input num" data-k="qty" type="number" min="1" step="1" placeholder="Qty" value="${esc(it.qty ?? 1)}" inputmode="numeric">
+      <input class="input num" data-k="unit_cost" type="number" min="0" step="0.01" placeholder="Price" value="${esc(it.unit_cost ?? '')}" inputmode="decimal">
+      <div class="pi-total num">—</div>
+      ${isNew ? `<button type="button" class="btn sm icon ghost" data-rm aria-label="Remove line" title="Remove line">${icon('x')}</button>` : '<span></span>'}
+    </div>`;
   const m = modal({
-    title: isNew ? 'Add purchase' : 'Edit purchase',
+    title: isNew ? 'Add purchase' : 'Edit purchase', wide: true,
     body: `<div class="form-grid">
       ${field('Date you bought it', inp('order_date', o.order_date, 'type="date" required'))}
       ${field('Vendor', sel('vendor_id', [['', 'Choose…'], ...D.vendors.map((v) => [v.id, v.name])], o.vendor_id))}
-      ${field('Product', `${inp('product_name', pre?.name || '', 'list="pu-products" placeholder="Type a product name or pick from the list" autocomplete="off" required')}
-        <datalist id="pu-products">${D.products.map((p) => `<option value="${esc(p.name)}"></option>`).join('')}</datalist>
-        <div class="hint" id="pu-new" style="margin-top:6px;display:none">✚ New product – it will be added to this store when you save.</div>`, 'span2')}
-      ${field('Variant / colour / size', inp('variant', o.variant, 'placeholder="optional"'))}
-      ${field('Quantity', inp('qty', o.qty, 'type="number" min="1" step="1" required'))}
-      ${field('Price per unit', inp('unit_cost', o.unit_cost, 'type="number" step="0.01" min="0" required'))}
-      ${field('Total', '<div class="input num" id="pu-total" style="display:flex;align-items:center;font-weight:700">—</div>')}
+      <div class="span2"><div class="pi-head"><span>Product</span><span>Variant</span><span class="r">Qty</span><span class="r">Price / unit</span><span class="r">Total</span><span></span></div>
+        <div id="pi-list">${items.map(itemRow).join('')}</div>
+        <datalist id="pu-products">${D.products.filter((p) => p.active !== false).map((p) => { const cp = D.curPriceByProduct[p.id]; return `<option value="${esc(p.name)}">${cp ? money(cp.price) : 'no price yet'}</option>`; }).join('')}</datalist>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap">
+          ${isNew ? `<button type="button" class="btn sm" id="pi-add">${icon('plus')}Add another product</button>` : '<span></span>'}
+          <div>Grand total <b class="num" id="pi-grand" style="font-size:18px;margin-left:6px">—</b></div></div>
+        <p class="hint" style="margin-top:6px">Prices come from the <b>Price list</b>. Change a price here and the list is updated for next time. A new product name is added to the store.</p></div>
       ${field('Payment status', sel('vendor_paid', [['Pending', 'Pending – not paid yet'], ['Paid', 'Paid']], o.vendor_paid))}
       ${field('Bought for', sel('purpose', [['Daraz', 'Daraz order / stock'], ['Personal', 'Personal']], o.purpose))}
       ${field('Notes', inp('notes', o.notes, 'placeholder="bill no., remarks…"'), 'span2')}
-      <p class="hint span2" id="pu-hint"></p></div>`,
+      </div>`,
     extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="pu-del">${icon('trash')}Delete</button>` : '',
     onSave: async (f) => {
-      const name = (f.product_name || '').replace(/\s+/g, ' ').trim();
-      if (!name || !f.order_date || nOrNull(f.unit_cost) == null) { L.toast('Date, product and price are required', true); return false; }
-      let prod = D.products.find((p) => p.name.toLowerCase() === name.toLowerCase());
-      if (!prod) {
-        const { data, error } = await L.sb.from('products').insert({ store_id: S.storeId, name, fulfilment: 'FBM', active: true }).select('id,name').single();
+      const lines = $$('.pi-row', m.root).map((r) => ({ name: $('[data-k=product_name]', r).value.replace(/\s+/g, ' ').trim(), variant: $('[data-k=variant]', r).value.trim(),
+        qty: Math.max(1, Math.round(num($('[data-k=qty]', r).value)) || 1), price: nOrNull($('[data-k=unit_cost]', r).value) })).filter((l) => l.name);
+      if (!f.order_date || !lines.length) { L.toast('Add the date and at least one product', true); return false; }
+      if (lines.some((l) => l.price == null)) { L.toast('Every product needs a price', true); return false; }
+      const rows = [];
+      for (const l of lines) {
+        let prod = D.products.find((p) => p.name.toLowerCase() === l.name.toLowerCase());
+        if (!prod) {
+          const { data, error } = await L.sb.from('products').insert({ store_id: S.storeId, name: l.name, fulfilment: 'FBM', active: true }).select('id,name').single();
+          if (error) { L.toast(L.friendlyError(error), true); return false; }
+          prod = data; D.products.push(data);
+        }
+        rows.push({ prod, l, row: { store_id: S.storeId, order_date: f.order_date, product_id: prod.id, vendor_id: f.vendor_id || null, variant: l.variant || null, qty: l.qty,
+          unit_cost: l.price, vendor_paid: f.vendor_paid, purpose: f.purpose, notes: f.notes || null } });
+      }
+      if (isNew) {
+        const { error } = await L.sb.from('orders').insert(rows.map((x) => ({ ...x.row, status: 'Ordered', redispatched: false })));
         if (error) { L.toast(L.friendlyError(error), true); return false; }
-        prod = data;
-      }
-      const row = { store_id: S.storeId, order_date: f.order_date, product_id: prod.id, vendor_id: f.vendor_id || null, variant: f.variant || null, qty: Math.max(1, Math.round(num(f.qty)) || 1),
-        unit_cost: +f.unit_cost, vendor_paid: f.vendor_paid, purpose: f.purpose, notes: f.notes || null };
-      if (isNew) Object.assign(row, { status: 'Ordered', redispatched: false });
-      if (!(await L.save('orders', row, isNew ? null : o.id))) return false;
-      // keep the vendor price list current so the next purchase auto-fills
-      if (f.vendor_id && !D.curPrice[f.vendor_id + '|' + prod.id] || (f.vendor_id && num(D.curPrice[f.vendor_id + '|' + prod.id]?.price) !== +f.unit_cost)) {
-        await L.sb.from('vendor_prices').insert({ store_id: S.storeId, product_id: prod.id, vendor_id: f.vendor_id, price: +f.unit_cost, effective_from: f.order_date, notes: 'from purchase' });
-      }
+      } else if (!(await L.save('orders', rows[0].row, o.id))) return false;
+      // keep the price list current so the next purchase fills itself
+      const newPrices = rows.filter(({ prod, l }) => f.vendor_id && num(D.curPrice[f.vendor_id + '|' + prod.id]?.price) !== l.price)
+        .map(({ prod, l }) => ({ store_id: S.storeId, product_id: prod.id, vendor_id: f.vendor_id, price: l.price, effective_from: f.order_date, notes: 'from purchase' }));
+      if (newPrices.length) await L.sb.from('vendor_prices').insert(newPrices);
+      if (f.vendor_id) localStorage.setItem('ledger.lastVendor.' + S.storeId, f.vendor_id);
+      L.toast(isNew ? `${rows.length} product${rows.length > 1 ? 's' : ''} added` : 'Saved');
       await L.loadStoreData(); L.renderView();
     },
   });
-  const $f = (n) => $(`[name=${n}]`, m.root);
-  const calc = () => { const t = num($f('qty').value) * num($f('unit_cost').value); $('#pu-total', m.root).textContent = t ? money(t) : '—'; };
-  const onProduct = () => {
-    const v = $f('product_name').value.trim().toLowerCase();
-    const p = D.products.find((x) => x.name.toLowerCase() === v);
-    $('#pu-new', m.root).style.display = v && !p ? '' : 'none';
-    const cp = p && (D.curPrice[$f('vendor_id').value + '|' + p.id] || D.curPriceByProduct[p.id]);
-    $('#pu-hint', m.root).textContent = cp ? `Last price for this product: ${money(cp.price)} (${D.vendorById[cp.vendor_id]?.name || 'vendor'}, ${dateLabel(cp.effective_from)})` : '';
-    if (cp && isNew && !$f('unit_cost').value) { $f('unit_cost').value = cp.price; }
-    calc();
+  const vendorId = () => $('[name=vendor_id]', m.root).value;
+  const priceOf = (p) => D.curPrice[vendorId() + '|' + p.id] || D.curPriceByProduct[p.id];
+  const grand = () => { const t = sum($$('.pi-row', m.root), (r) => num($('[data-k=qty]', r).value) * num($('[data-k=unit_cost]', r).value)); $('#pi-grand', m.root).textContent = t ? money(t) : '—'; };
+  const wire = (r) => {
+    const g = (k) => $(`[data-k=${k}]`, r);
+    const line = () => { const t = num(g('qty').value) * num(g('unit_cost').value); $('.pi-total', r).textContent = t ? money(t) : '—'; grand(); };
+    const onProduct = (fill) => {
+      const v = g('product_name').value.trim().toLowerCase();
+      const p = D.products.find((x) => x.name.toLowerCase() === v);
+      const cp = p && priceOf(p);
+      $('.pi-hint', r).innerHTML = !v ? '' : !p ? '✚ New product – added when you save' : cp ? `Price list: <b>${money(cp.price)}</b> · ${esc(D.vendorById[cp.vendor_id]?.name || '')}` : '<span class="warn">No price in the list yet – type it once</span>';
+      if (fill && cp && (r.dataset.auto === '1' || !g('unit_cost').value)) { g('unit_cost').value = cp.price; r.dataset.auto = '1'; }
+      line();
+    };
+    g('product_name').addEventListener('input', () => onProduct(true));
+    g('product_name').addEventListener('change', () => onProduct(true));
+    g('unit_cost').addEventListener('input', () => { r.dataset.auto = '0'; line(); });
+    g('qty').addEventListener('input', line);
+    $('[data-rm]', r)?.addEventListener('click', () => { if ($$('.pi-row', m.root).length > 1) { r.remove(); grand(); } else { g('product_name').value = ''; g('unit_cost').value = ''; onProduct(false); } });
+    r.dataset.auto = isNew && !g('unit_cost').value ? '1' : '0';
+    onProduct(isNew);
   };
-  ['qty', 'unit_cost'].forEach((n) => $f(n).addEventListener('input', calc));
-  $f('product_name').addEventListener('input', onProduct); $f('product_name').addEventListener('change', onProduct);
-  $f('vendor_id').addEventListener('change', onProduct);
-  onProduct();
+  $$('.pi-row', m.root).forEach(wire);
+  $('#pi-add', m.root)?.addEventListener('click', () => {
+    $('#pi-list', m.root).insertAdjacentHTML('beforeend', itemRow({})); const r = $$('.pi-row', m.root).pop(); wire(r); $('[data-k=product_name]', r).focus();
+  });
+  $('[name=vendor_id]', m.root).addEventListener('change', () => $$('.pi-row', m.root).forEach((r) => $('[data-k=product_name]', r).dispatchEvent(new Event('change'))));
   $('#pu-del', m.root)?.addEventListener('click', async () => { if (await L.remove('orders', o.id, 'this purchase')) { m.close(); await L.loadStoreData(); L.renderView(); } });
+  void pre;
 }
+const lastVendor = () => {
+  const D = S.data; const saved = localStorage.getItem('ledger.lastVendor.' + S.storeId);
+  if (saved && D.vendorById[saved]) return saved;
+  const counts = {}; for (const o of D.orders) if (o.vendor_id) counts[o.vendor_id] = (counts[o.vendor_id] || 0) + 1;
+  return Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] || D.vendors[0]?.id || '';
+};
+
+// =========================================================== PRICE LIST
+const plUI = { q: '', vendor: '', missing: false };
+function priceList(el) {
+  const D = S.data; const canW = L.canWrite('vendor_prices');
+  const vid = plUI.vendor;
+  const stats = {};
+  for (const o of D.orders) { const s = (stats[o.product_id] ||= { n: 0, units: 0, last: '' }); s.n++; s.units += num(o.qty); if ((o.order_date || '') > s.last) s.last = o.order_date; }
+  const priceFor = (p) => (vid ? D.curPrice[vid + '|' + p.id] : D.curPriceByProduct[p.id]);
+  const q = plUI.q.toLowerCase();
+  const rows = D.products.filter((p) => p.active !== false)
+    .map((p) => ({ p, cp: priceFor(p), s: stats[p.id] || { n: 0, units: 0, last: '' } }))
+    .filter((r) => (!q || r.p.name.toLowerCase().includes(q)) && (!plUI.missing || !r.cp))
+    .sort((a, b) => (!!a.cp - !!b.cp) || b.s.n - a.s.n || a.p.name.localeCompare(b.p.name));
+  const all = D.products.filter((p) => p.active !== false);
+  const missing = all.filter((p) => !priceFor(p)).length;
+  el.innerHTML = `
+  <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · what each product costs you</div>
+    <h1 style="margin:4px 0 2px">Price list</h1><p class="faint" style="margin:0">Set a price once – every new purchase fills it in. Type the quantity and tap <b>Buy</b>.</p></div>
+    <div class="chip-row">${L.canWrite('orders') ? `<button class="btn primary" id="pl-buy-sel" disabled>${icon('cart')}Buy selected <span id="pl-n"></span></button>` : ''}<button class="btn" id="pl-csv">${icon('down')}Export</button></div></div>
+  <div class="grid kpis stagger" style="margin-top:12px">
+    ${kpi('Products', all.length, 'active in this store')}
+    ${kpi('With a price', all.length - missing, 'ready to auto-fill', 'good')}
+    ${kpi('Without a price', missing, missing ? 'type the price once below' : 'all set', missing ? 'bad' : '')}
+  </div>
+  <div class="toolbar" style="margin-top:12px">
+    <input class="input" id="pl-q" placeholder="Search product…" value="${esc(plUI.q)}" style="max-width:260px">
+    ${sel('pl-vendor', [['', 'Latest price (any vendor)'], ...D.vendors.map((v) => [v.id, v.name])], vid).replace('name="pl-vendor"', 'id="pl-vendor" style="width:auto"')}
+    <label class="chk"><input type="checkbox" id="pl-missing" ${plUI.missing ? 'checked' : ''}> Only without price</label>
+  </div>
+  <div class="table-wrap" style="margin-top:10px"><table class="pl-table"><thead><tr>${L.canWrite('orders') ? '<th style="width:30px"></th>' : ''}<th>Product</th><th>Vendor</th><th class="r">Price / unit</th><th>Updated</th><th class="r">Bought</th>${L.canWrite('orders') ? '<th class="r">Qty</th><th></th>' : ''}</tr></thead><tbody>
+    ${rows.map(({ p, cp, s }) => `<tr data-pid="${p.id}" class="${cp ? '' : 'nop'}">
+      ${L.canWrite('orders') ? `<td><input type="checkbox" class="pl-sel" aria-label="Select ${esc(p.name)}"></td>` : ''}
+      <td><b>${esc(p.name)}</b><div class="faint" style="font-size:12px">${esc(D.catById[p.category_id]?.name || 'no category')}</div></td>
+      <td>${cp ? esc(D.vendorById[cp.vendor_id]?.name || '—') : '<span class="faint">—</span>'}</td>
+      <td class="r">${canW ? `<input class="input num pl-price" type="number" min="0" step="0.01" inputmode="decimal" value="${cp ? cp.price : ''}" placeholder="add price" style="width:120px;text-align:right">` : (cp ? money(cp.price, 2) : '—')}</td>
+      <td class="faint">${cp ? dateLabel(cp.effective_from) : ''}</td>
+      <td class="r num faint">${s.n ? `${s.units} pcs<div style="font-size:12px">last ${dateLabel(s.last)}</div>` : '—'}</td>
+      ${L.canWrite('orders') ? `<td class="r"><input class="input num pl-qty" type="number" min="1" step="1" value="1" inputmode="numeric" style="width:70px;text-align:right"></td>
+      <td><button class="btn sm pl-buy">${icon('cart')}Buy</button></td>` : ''}
+    </tr>`).join('') || emptyRow(8, 'No products match.')}
+  </tbody></table></div>`;
+  $('#pl-q', el).addEventListener('input', (e) => { plUI.q = e.target.value; const pos = e.target.selectionStart; L.renderView(); const i = $('#pl-q'); i.focus(); i.setSelectionRange(pos, pos); });
+  $('#pl-vendor', el).addEventListener('change', (e) => { plUI.vendor = e.target.value; L.renderView(); });
+  $('#pl-missing', el).addEventListener('change', (e) => { plUI.missing = e.target.checked; L.renderView(); });
+  const rowOf = (n) => n.closest('tr');
+  const pick = (tr) => ({ product_id: tr.dataset.pid, qty: Math.max(1, Math.round(num($('.pl-qty', tr).value)) || 1), unit_cost: nOrNull($('.pl-price', tr)?.value) ?? priceFor(D.productById[tr.dataset.pid])?.price ?? '' });
+  $$('.pl-buy', el).forEach((b) => b.addEventListener('click', () => purchaseForm(null, [pick(rowOf(b))])));
+  const selUpd = () => { const n = $$('.pl-sel:checked', el).length; const b = $('#pl-buy-sel', el); if (b) { b.disabled = !n; $('#pl-n', el).textContent = n ? `(${n})` : ''; } };
+  $$('.pl-sel', el).forEach((c) => c.addEventListener('change', selUpd));
+  $('#pl-buy-sel', el)?.addEventListener('click', () => purchaseForm(null, $$('.pl-sel:checked', el).map((c) => pick(rowOf(c)))));
+  $$('.pl-price', el).forEach((inpEl) => {
+    const commit = async () => {
+      const tr = rowOf(inpEl); const p = D.productById[tr.dataset.pid]; const v = nOrNull(inpEl.value); const cp = priceFor(p);
+      if (v == null || (cp && num(cp.price) === v)) return;
+      const vendor = vid || cp?.vendor_id || lastVendor();
+      if (!vendor) return L.toast('Add a vendor first (Vendors screen)', true);
+      const { error } = await L.sb.from('vendor_prices').insert({ store_id: S.storeId, product_id: p.id, vendor_id: vendor, price: v, effective_from: today(), notes: 'price list' });
+      if (error) return L.toast(L.friendlyError(error), true);
+      L.toast(`${p.name}: ${money(v)} saved`); await L.loadStoreData(); L.renderView();
+    };
+    inpEl.addEventListener('change', commit);
+    inpEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); inpEl.blur(); } });
+  });
+  $('#pl-csv', el).addEventListener('click', () => L.downloadCSV('price-list', rows.map(({ p, cp, s }) => ({ Product: p.name, Category: D.catById[p.category_id]?.name || '', Vendor: cp ? D.vendorById[cp.vendor_id]?.name || '' : '', Price: cp ? cp.price : '', Updated: cp?.effective_from || '', 'Units bought': s.units }))));
+}
+
+// =========================================================== RIDER PAYMENTS
+let riderMonth = '';
+function riders(el) {
+  const D = S.data; const canW = L.canWrite('rider_payments');
+  const all = [...D.rider].sort((a, b) => (b.pay_date || '').localeCompare(a.pay_date || ''));
+  const months = {};
+  for (const r of all) { const k = monthKey(r.pay_date); const b = (months[k] ||= { n: 0, amount: 0, parcels: 0 }); b.n++; b.amount += num(r.amount); b.parcels += num(r.parcels); }
+  const mkeys = Object.keys(months).filter(Boolean).sort().reverse();
+  if (riderMonth && !months[riderMonth]) riderMonth = '';
+  const shown = all.filter((r) => !riderMonth || monthKey(r.pay_date) === riderMonth);
+  const thisM = monthKey(today()); const tm = months[thisM] || { amount: 0, parcels: 0, n: 0 };
+  const tot = { amount: sum(shown, 'amount'), parcels: sum(shown, 'parcels') };
+  const perParcel = L.avgRiderPerParcel();
+  const byRider = groupBy(shown, (r) => r.rider_name || 'Not named');
+  el.innerHTML = `
+  <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · Daraz rider / pickup payments</div>
+    <h1 style="margin:4px 0 2px">Rider payments</h1><p class="faint" style="margin:0">What you pay the rider for parcels (FBM). Enter parcels × rate – the total is worked out for you and used in profit.</p></div>
+    <div class="chip-row">${canW ? `<button class="btn primary" id="rd-add">${icon('plus')}Add rider payment</button>` : ''}<button class="btn" id="rd-csv">${icon('down')}Export</button></div></div>
+  <div class="grid kpis stagger" style="margin-top:12px">
+    ${kpi(`${monthLabel(thisM)}`, money(tm.amount), `${tm.parcels} parcels · ${tm.n} payments`, 'hero')}
+    ${kpi(riderMonth ? `Paid in ${monthLabel(riderMonth)}` : 'Paid (all time)', money(tot.amount), `${tot.parcels} parcels`)}
+    ${kpi('Cost per parcel', money(perParcel, 2), 'used in product profit (FBM)')}
+    ${kpi('Last payment', all[0] ? money(all[0].amount) : '—', all[0] ? dateLabel(all[0].pay_date) : 'nothing yet')}
+  </div>
+  <div class="grid cols-2" style="margin-top:14px;align-items:start">
+    <div class="card"><div class="section-title" style="margin-top:0"><h3>Month by month</h3><span class="faint">tap a month</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Month</th><th class="r">Payments</th><th class="r">Parcels</th><th class="r">Paid</th><th class="r">Per parcel</th></tr></thead><tbody>
+      ${mkeys.map((k) => { const b = months[k]; return `<tr data-rm="${k}" class="${k === riderMonth ? 'on' : ''}" style="cursor:pointer"><td><b>${monthLabel(k)}</b></td><td class="r num">${b.n}</td><td class="r num">${b.parcels || '—'}</td><td class="r num"><b>${money(b.amount)}</b></td><td class="r num faint">${b.parcels ? money(b.amount / b.parcels, 1) : '—'}</td></tr>`; }).join('') || emptyRow(5, 'No rider payments yet.')}
+      </tbody></table></div></div>
+    <div class="card"><div class="section-title" style="margin-top:0"><h3>By rider</h3><span class="faint">${riderMonth ? monthLabel(riderMonth) : 'all time'}</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Rider</th><th class="r">Parcels</th><th class="r">Paid</th></tr></thead><tbody>
+      ${Object.entries(byRider).sort((a, b) => sum(b[1], 'amount') - sum(a[1], 'amount')).map(([n, rs]) => `<tr><td>${esc(n)}</td><td class="r num">${sum(rs, 'parcels') || '—'}</td><td class="r num"><b>${money(sum(rs, 'amount'))}</b></td></tr>`).join('') || emptyRow(3)}
+      </tbody></table></div></div>
+  </div>
+  <div class="section-title"><h3>${riderMonth ? monthLabel(riderMonth) : 'All payments'}</h3></div>
+  <div class="table-wrap"><table><thead><tr><th>Date</th><th>Rider</th><th class="r">Parcels</th><th class="r">Rate</th><th class="r">Amount</th><th>Paid from</th><th>Notes</th><th></th></tr></thead><tbody>
+    ${shown.map((r) => `<tr><td>${dateLabel(r.pay_date)}</td><td>${esc(r.rider_name || '—')}</td><td class="r num">${r.parcels ?? '—'}</td><td class="r num faint">${r.rate_per_parcel != null ? money(r.rate_per_parcel) : r.parcels ? money(num(r.amount) / num(r.parcels), 1) : '—'}</td><td class="r num"><b>${money(r.amount)}</b></td><td>${esc(r.account || '')}</td><td class="faint wrap" style="max-width:240px">${esc(r.notes || '')}</td><td>${canW ? editBtn(`data-re="${r.id}"`) : ''}</td></tr>`).join('') || emptyRow(8, 'No rider payments yet – tap “Add rider payment”.')}
+  </tbody></table></div>`;
+  $$('[data-rm]', el).forEach((r) => r.addEventListener('click', () => { riderMonth = riderMonth === r.dataset.rm ? '' : r.dataset.rm; L.renderView(); }));
+  $('#rd-add', el)?.addEventListener('click', () => riderForm());
+  $$('[data-re]', el).forEach((b) => b.addEventListener('click', () => riderForm(D.rider.find((r) => r.id === b.dataset.re))));
+  $('#rd-csv', el).addEventListener('click', () => L.downloadCSV('rider-payments', shown.map((r) => ({ Date: r.pay_date, Rider: r.rider_name || '', Parcels: r.parcels ?? '', 'Rate per parcel': r.rate_per_parcel ?? '', Amount: r.amount, 'Paid from': r.account || '', Notes: r.notes || '' }))));
+}
+function riderForm(r = null) {
+  const D = S.data; const isNew = !r;
+  const last = [...D.rider].sort((a, b) => (b.pay_date || '').localeCompare(a.pay_date || ''))[0];
+  r = r || { pay_date: today(), rider_name: last?.rider_name || '', rate_per_parcel: last?.rate_per_parcel ?? (L.avgRiderPerParcel() ? Math.round(L.avgRiderPerParcel()) : ''), account: last?.account || '' };
+  const names = [...new Set(D.rider.map((x) => x.rider_name).filter(Boolean))];
+  const m = modal({
+    title: isNew ? 'Add rider payment' : 'Edit rider payment',
+    body: `<div class="form-grid">
+      ${field('Date paid', inp('pay_date', r.pay_date, 'type="date" required'))}
+      ${field('Rider name', inp('rider_name', r.rider_name, 'list="rd-names" placeholder="e.g. Daraz pickup rider" autocomplete="off"') + `<datalist id="rd-names">${names.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>`)}
+      ${field('Parcels handed over', inp('parcels', r.parcels, 'type="number" min="0" step="1" inputmode="numeric"'))}
+      ${field('Rate per parcel', inp('rate_per_parcel', r.rate_per_parcel, 'type="number" min="0" step="0.01" inputmode="decimal"'))}
+      ${field('Amount paid', inp('amount', r.amount, 'type="number" min="0" step="0.01" required inputmode="decimal"'), 'span2')}
+      <p class="hint span2" id="rd-hint" style="margin-top:-6px">Parcels × rate fills the amount – you can still change it.</p>
+      ${field('Paid from (cash / account)', inp('account', r.account, 'placeholder="Cash, JazzCash, bank…"'))}
+      ${field('Notes', inp('notes', r.notes, 'placeholder="optional"'))}
+    </div>`,
+    extraLeft: !isNew && L.canDelete() ? `<button type="button" class="btn danger" id="rd-del">${icon('trash')}Delete</button>` : '',
+    onSave: async (f) => {
+      const amount = nOrNull(f.amount);
+      if (!f.pay_date || amount == null) { L.toast('Date and amount are required', true); return false; }
+      const row = { store_id: S.storeId, pay_date: f.pay_date, rider_name: f.rider_name || null, parcels: f.parcels === '' ? null : parseInt(f.parcels), rate_per_parcel: nOrNull(f.rate_per_parcel), amount, account: f.account || null, notes: f.notes || null };
+      if (!(await L.save('rider_payments', row, r.id))) return false;
+      await L.loadStoreData(); L.renderView();
+    },
+  });
+  const g = (n) => $(`[name=${n}]`, m.root);
+  let auto = isNew || !r.amount;
+  const calc = () => { const p = num(g('parcels').value), rt = num(g('rate_per_parcel').value); if (auto && p && rt) g('amount').value = +(p * rt).toFixed(2); };
+  g('parcels').addEventListener('input', calc); g('rate_per_parcel').addEventListener('input', calc);
+  g('amount').addEventListener('input', () => { auto = false; });
+  $('#rd-del', m.root)?.addEventListener('click', async () => { if (await L.remove('rider_payments', r.id)) { m.close(); await L.loadStoreData(); L.renderView(); } });
+}
+
 
 // =========================================================== VENDORS
 function vendors(el) {
@@ -676,7 +859,7 @@ const FIN = {
   vpay: { table: 'vendor_payments', title: 'Vendor payments', date: 'pay_date', add: 'Add payment',
     cols: [['pay_date', 'Date', 'date', true], ['vendor_id', 'Paid to', 'vendor', true], ['amount', 'Amount', 'money', true], ['txn_ref', 'Transaction ID'], ['account', 'Paid from account'], ['notes', 'Notes', 'textarea']] },
   rider: { table: 'rider_payments', title: 'Rider payments', date: 'pay_date', add: 'Add rider payment',
-    cols: [['pay_date', 'Date', 'date', true], ['amount', 'Amount', 'money', true], ['parcels', 'Parcels', 'int'], ['account', 'Account'], ['notes', 'Notes', 'textarea']] },
+    cols: [['pay_date', 'Date', 'date', true], ['rider_name', 'Rider'], ['parcels', 'Parcels', 'int'], ['rate_per_parcel', 'Rate', 'money'], ['amount', 'Amount', 'money', true], ['account', 'Paid from'], ['notes', 'Notes', 'textarea']] },
   ads: { table: 'ad_spend', title: 'Ad spend', date: 'month', add: 'Add month',
     cols: [['month', 'Month', 'month', true], ['amount', 'Amount spent', 'money', true], ['orders', 'Orders from ads', 'int'], ['notes', 'Notes', 'textarea']] },
 };
@@ -1124,5 +1307,5 @@ function storeForm() {
   });
 }
 
-window.Views = { dashboard, orders, purchases, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
+window.Views = { dashboard, orders, purchases, pricelist: priceList, riders, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
 })();

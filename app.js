@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '5';
+const APP_VERSION = '6';
 (() => {
 'use strict';
 
@@ -54,6 +54,7 @@ const ICONS = {
   ad: '<path d="M3 10v4h3l5 4V6L6 10H3zm13.5 2A4.5 4.5 0 0 0 14 8v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z"/>',
   bike: '<path d="M5 18a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0-8a5 5 0 1 1 0 10A5 5 0 0 1 5 10zm14 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm0-8a5 5 0 1 1 0 10 5 5 0 0 1 0-10zM12 5h3l2 5h-2.2l-.8-2-3 4.5L13 15h-2l-1.5-2.5L12 9 11 7h1V5z"/>',
   cart: '<path d="M3 3h2.4l.6 2H21l-2.5 9H8.2l.5 2H19v2H7.2L4 5H3V3zm5 16a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm10 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z"/>',
+  tag: '<path d="M3 3h8.6l9.4 9.4-8.6 8.6L3 11.6V3zm2 2v5.8l7.4 7.4 5.8-5.8L10.8 5H5zm3 1.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3z"/>',
   check: '<path d="M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z"/>',
   x: '<path d="M6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6L19 6.4 17.6 5 12 10.6 6.4 5z"/>',
 };
@@ -426,8 +427,10 @@ const NAV = [
   ['dashboard', 'Dashboard', 'dash'],
   ['orders', 'Orders', 'orders'],
   ['purchases', 'Purchases', 'cart'],
+  ['pricelist', 'Price list', 'tag'],
   ['products', 'Products', 'box'],
   ['vendors', 'Vendors', 'vendor'],
+  ['riders', 'Rider payments', 'bike', () => canFinance()],
   ['finance', 'Finance', 'money', () => canFinance()],
   ['pnl', 'Profit & Loss', 'chart', () => canFinance()],
   ['calculator', 'FBM / FBD Calculator', 'calc'],
@@ -524,7 +527,7 @@ function renderView() {
   if (!S.storeId) { el.innerHTML = `<div class="card empty">No store is assigned to your account yet.${isAdmin() ? ' <br><br><button class="btn primary" id="mk">Create your first store</button>' : ' Ask the admin to give you access.'}</div>`; $('#mk')?.addEventListener('click', () => V.storeForm()); return; }
   if (!S.data) { el.innerHTML = `<div class="grid kpis">${'<div class="card sk" style="height:118px"></div>'.repeat(8)}</div><div class="grid cols-3" style="margin-top:14px"><div class="card sk" style="height:340px"></div><div class="card sk" style="height:340px"></div></div>`; return; }
   const fn = V[S.view] || V.dashboard;
-  if (['finance', 'pnl'].includes(S.view) && !canFinance()) { el.innerHTML = '<div class="card empty">Finance is hidden for your account.</div>'; return; }
+  if (['finance', 'pnl', 'riders'].includes(S.view) && !canFinance()) { el.innerHTML = '<div class="card empty">Finance is hidden for your account.</div>'; return; }
   el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
   fn(el);
 }
