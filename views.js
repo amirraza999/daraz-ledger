@@ -38,104 +38,149 @@ function dashboard(el) {
   const stPrev = pr ? L.orderStats(D.orders.filter((o) => L.inRange(o.order_date, pr))) : null;
   const allLedger = fin ? L.monthlyLedger() : [];
   const ledger = allLedger.filter((r) => L.monthInPeriod(r.k));
-  const tot = (rows) => rows.reduce((a, r) => { for (const k of ['received', 'supplier', 'packaging', 'otherVendor', 'rider', 'ads', 'costs', 'net', 'parcels', 'statements']) a[k] = (a[k] || 0) + r[k]; return a; }, {});
+  const tot = (rows) => rows.reduce((a, r) => { for (const k of ['received', 'supplier', 'packaging', 'otherVendor', 'rider', 'ads', 'costs', 'net', 'parcels', 'statements', 'adOrders']) a[k] = (a[k] || 0) + r[k]; return a; }, {});
   const t = tot(ledger); const tp = pr ? tot(allLedger.filter((r) => L.monthInRange(r.k, pr))) : null;
   const dl = (k, goodUp = true) => (tp ? { now: t[k] || 0, prev: tp[k] || 0, goodUp } : null);
   const alerts = L.dataAlerts();
-  const econ = L.productEconomics(orders).filter((x) => x.units > 0).sort((a, b) => b.units - a.units);
-  const maxUnits = Math.max(1, ...econ.map((x) => x.units));
+  const econ = L.productEconomics(orders).filter((x) => x.units > 0).sort((a, b) => b.spent - a.spent);
+  const maxSpent = Math.max(1, ...econ.map((x) => x.spent));
   const paidOut = (t.supplier || 0) + (t.packaging || 0) + (t.otherVendor || 0);
   const name = (S.profile.full_name || S.profile.email || '').split(/[ @]/)[0];
+  const margin = t.received ? (t.net || 0) / t.received : NaN;
+  // this calendar month, whatever period is picked
+  const mk = today().slice(0, 7);
+  const mOrders = D.orders.filter((o) => monthKey(o.order_date) === mk);
+  const mCost = sum(mOrders, (o) => num(o.unit_cost) * num(o.qty));
+  const mLed = allLedger.find((r) => r.k === mk) || {};
+  const mStat = [
+    ['cart', 'violet', 'Purchases', money(mCost), `${sum(mOrders, 'qty')} pcs · ${mOrders.length} lines`],
+    ...(fin ? [['vendor', 'cyan', 'Paid to vendors', money((mLed.supplier || 0) + (mLed.packaging || 0) + (mLed.otherVendor || 0)), 'bank / cash transfers'],
+      ['bike', 'blue', 'Rider', money(mLed.rider || 0), `${mLed.parcels || 0} parcels`],
+      ['ad', 'amber', 'Ads', money(mLed.ads || 0), mLed.adOrders ? `${mLed.adOrders} orders` : 'not added yet'],
+      ['wallet', 'good', 'From Daraz', money(mLed.received || 0), `${mLed.statements || 0} statements`]] : []),
+  ];
+  // where the money went (period)
+  const spend = fin ? [['Vendors (products)', t.supplier || 0, '#7c5cff'], ['Packaging', t.packaging || 0, '#22d3ee'], ['Other vendors', t.otherVendor || 0, '#94a3b8'], ['Rider', t.rider || 0, '#60a5fa'], ['Ads', t.ads || 0, '#fbbf24']].filter((x) => x[1] > 0) : [];
+  const spendTot = sum(spend, (x) => x[1]);
+  // purchases per month (period)
+  const pm = groupBy(orders, (o) => monthKey(o.order_date)); const pmk = Object.keys(pm).filter(Boolean).sort();
+  const deltaChip = (d) => { if (!d || !d.prev || !isFinite(d.prev)) return ''; const ch = (d.now - d.prev) / Math.abs(d.prev); const good = d.goodUp === false ? ch <= 0 : ch >= 0; return `<span class="delta ${good ? 'up' : 'down'}">${icon(ch >= 0 ? 'up' : 'down')}${Math.abs(ch * 100).toFixed(0)}%</span>`; };
 
   el.innerHTML = `
     <section class="hero-head">
       <div>
         <div class="eyebrow">${esc(L.store().name)} · ${esc(L.periodLabel())}</div>
-        <h1>${greet()}, ${esc(name)} 👋</h1>
-        <p class="muted">${fin ? `You kept <b class="${(t.net || 0) >= 0 ? 'good' : 'bad'}">${money(t.net || 0)}</b> after paying vendors, riders and ads.` : `${st.lines} orders · ${st.units} units in this period.`}</p>
+        <h1>${greet()}, ${esc(name)}</h1>
+        <p class="lede">${fin ? `Here is your business at a glance – money in, money out and what you kept.` : `${st.lines} purchase lines · ${st.units} units in this period.`}</p>
       </div>
       <div class="chip-row">
-        ${L.canWrite('orders') ? `<button class="btn primary" id="q-order">${icon('plus')}New order</button>` : ''}
-        ${fin && L.canWrite('settlements') ? `<button class="btn" id="q-settle">${icon('wallet')}Add Daraz payment</button>` : ''}
+        ${L.canWrite('orders') ? `<button class="btn primary" id="q-buy">${icon('cart')}Add purchase</button>` : ''}
+        ${fin && L.canWrite('settlements') ? `<button class="btn" id="q-settle">${icon('wallet')}Daraz payment</button>` : ''}
         <button class="btn icon" id="q-refresh" title="Refresh data" aria-label="Refresh">${icon('refresh')}</button>
       </div>
     </section>
 
-    <div class="grid kpis stagger">
-      ${fin ? kpiA({ label: 'Net cash profit', n: t.net || 0, ico: 'chart', tone: 'good', cls: 'hero', sub: 'Daraz receipts − vendors − rider − ads', delta: dl('net') }) : ''}
-      ${fin ? kpiA({ label: 'Received from Daraz', n: t.received || 0, ico: 'wallet', tone: 'cyan', sub: `${t.statements || 0} statements`, delta: dl('received') }) : ''}
-      ${fin ? kpiA({ label: 'Paid to vendors', n: paidOut, ico: 'vendor', tone: 'violet', sub: `incl. ${money(t.packaging || 0)} packaging`, delta: tp ? { now: paidOut, prev: (tp.supplier || 0) + (tp.packaging || 0) + (tp.otherVendor || 0), goodUp: false } : null }) : ''}
-      ${fin ? kpiA({ label: 'Ad spend', n: t.ads || 0, ico: 'ad', tone: 'amber', sub: 'Daraz sponsored ads', delta: dl('ads', false) }) : ''}
-      ${fin ? kpiA({ label: 'Rider payments', n: t.rider || 0, ico: 'bike', tone: 'blue', sub: `${L.num(t.parcels)} parcels logged`, delta: dl('rider', false) }) : ''}
-      ${kpiA({ label: 'Products purchased', n: st.cost, ico: 'cart', tone: 'violet', sub: `${st.units} units · ${st.lines} order lines`, delta: stPrev ? { now: st.cost, prev: stPrev.cost } : null })}
-      ${kpiA({ label: 'Delivered', n: st.delivered, fmt: 'int', ico: 'truck', tone: 'good', sub: `of ${st.lines} orders`, delta: stPrev ? { now: st.delivered, prev: stPrev.delivered } : null })}
-      ${kpiA({ label: 'Returned', n: st.returned, fmt: 'int', ico: 'ret', tone: 'bad', sub: `${st.redispatched} re-dispatched · return rate ${pct(st.returnRate)}`, delta: stPrev ? { now: st.returned, prev: stPrev.returned, goodUp: false } : null })}
-      ${kpiA({ label: 'Owed to vendors', n: st.vendorDue, ico: 'money', tone: st.vendorDue ? 'amber' : 'good', sub: `${st.vendorDueLines} unpaid lines` })}
-    </div>
-
-    <div class="grid cols-3 stagger" style="margin-top:14px">
-      ${fin ? `<div class="card"><h3>Monthly cash flow <small>Daraz receipts vs. what you paid out</small></h3><div class="chart-box"><canvas id="c-cash"></canvas></div></div>` : `<div class="card"><h3>Orders per month</h3><div class="chart-box"><canvas id="c-orders"></canvas></div></div>`}
-      <div class="card"><h3>Order status <small>${st.lines} orders</small></h3>
-        <div class="donut-wrap"><canvas id="c-status"></canvas><div class="donut-center"><b class="num" data-count="${st.lines}" data-fmt="int">${st.lines}</b><span>orders</span></div></div>
-        <div class="bars" style="margin-top:12px">${STATUSES.map((s) => { const n = st.byStatus[s] || 0; return `<div class="bar-row"><span>${pill(s)}</span><div class="bar"><i class="s-${s}" data-w="${st.lines ? (n / st.lines) * 100 : 0}"></i></div><span class="num" style="text-align:right">${n}</span></div>`; }).join('')}
-          <div class="bar-row"><span><span class="pill plain tag">Re-dispatched</span></span><div class="bar"><i data-w="${st.lines ? (st.redispatched / st.lines) * 100 : 0}"></i></div><span class="num" style="text-align:right">${st.redispatched}</span></div>
+    <div class="dash-top stagger">
+      ${fin ? `<div class="card profit-hero">
+        <div class="ph-head"><span class="kpi-ico good">${icon('chart')}</span><span class="ph-label">Net cash profit</span>${deltaChip(dl('net'))}</div>
+        <div class="ph-value num ${(t.net || 0) < 0 ? 'bad' : ''}"><span data-count="${t.net || 0}" data-fmt="money">${money(t.net || 0)}</span></div>
+        <div class="ph-note">Received from Daraz minus everything paid to vendors, riders and ads.</div>
+        <div class="ph-stats">
+          <div><span>Received from Daraz</span><b class="num">${money(t.received || 0)}</b><em>${t.statements || 0} statements ${deltaChip(dl('received'))}</em></div>
+          <div><span>Total paid out</span><b class="num">${money(t.costs || 0)}</b><em>vendors, rider, ads</em></div>
+          <div><span>Profit margin</span><b class="num ${margin < 0 ? 'bad' : 'good'}">${isFinite(margin) ? pct(margin) : '—'}</b><em>of what Daraz paid you</em></div>
         </div>
-        ${st.byStatus.Ordered > 0 ? `<p class="hint" style="margin-top:12px">Imported orders start as “Ordered”. Use <b>Orders → select → Set status</b> to mark them Delivered or Returned in bulk.</p>` : ''}
+        <div class="ph-spark"><canvas id="c-spark"></canvas></div>
+      </div>` : ''}
+      <div class="card month-card">
+        <div class="mc-head"><h3>This month</h3><span class="badge">${monthLabel(mk)}</span></div>
+        <div class="mc-list">${mStat.map(([ic, tone, l, v, s]) => `<div class="mc-row"><span class="kpi-ico ${tone}">${icon(ic)}</span><div class="mc-txt"><span>${l}</span><em>${s}</em></div><b class="num">${v}</b></div>`).join('')}</div>
+        ${st.vendorDue ? `<button type="button" class="mc-due" id="q-due">${icon('money')}<span>Owed to vendors</span><b class="num">${money(st.vendorDue)}</b></button>` : `<div class="mc-ok">${icon('check')}All vendor bills are paid</div>`}
       </div>
     </div>
 
-    <div class="grid cols-2 stagger" style="margin-top:14px">
-      <div class="card"><h3>Top products <small>by units purchased</small></h3>
-        <div class="rank">${econ.slice(0, 8).map((x, i) => `<div class="rank-row">
+    <div class="grid kpis kpis-4 stagger" style="margin-top:16px">
+      ${kpiA({ label: 'Products purchased', n: st.cost, ico: 'cart', tone: 'violet', sub: `${st.units} pcs · ${st.lines} lines`, delta: stPrev ? { now: st.cost, prev: stPrev.cost, goodUp: false } : null })}
+      ${fin ? kpiA({ label: 'Paid to vendors', n: paidOut, ico: 'vendor', tone: 'cyan', sub: t.packaging ? `incl. ${money(t.packaging)} packaging` : 'transfers to suppliers', delta: tp ? { now: paidOut, prev: (tp.supplier || 0) + (tp.packaging || 0) + (tp.otherVendor || 0), goodUp: false } : null }) : kpiA({ label: 'Units bought', n: st.units, fmt: 'int', ico: 'box', tone: 'cyan', sub: `${st.lines} lines` })}
+      ${fin ? kpiA({ label: 'Ad spend', n: t.ads || 0, ico: 'ad', tone: 'amber', sub: t.adOrders ? `${t.adOrders} orders · ${money((t.ads || 0) / t.adOrders)} each` : 'Daraz sponsored ads', delta: dl('ads', false) }) : kpiA({ label: 'Owed to vendors', n: st.vendorDue, ico: 'money', tone: st.vendorDue ? 'amber' : 'good', sub: `${st.vendorDueLines} unpaid lines` })}
+      ${fin ? kpiA({ label: 'Rider payments', n: t.rider || 0, ico: 'bike', tone: 'blue', sub: `${L.num(t.parcels)} parcels${t.parcels ? ' · ' + money((t.rider || 0) / t.parcels) + ' each' : ''}`, delta: dl('rider', false) }) : kpiA({ label: 'Returned', n: st.returned, fmt: 'int', ico: 'ret', tone: 'bad', sub: `return rate ${pct(st.returnRate)}` })}
+    </div>
+
+    ${fin ? `<div class="grid cols-3 stagger" style="margin-top:16px">
+      <div class="card"><div class="card-head"><div><h3>Monthly cash flow</h3><p>Money in from Daraz vs. money paid out</p></div></div><div class="chart-box"><canvas id="c-cash"></canvas></div></div>
+      <div class="card"><div class="card-head"><div><h3>Where the money went</h3><p>${esc(L.periodLabel())}</p></div></div>
+        <div class="donut-wrap"><canvas id="c-spend"></canvas><div class="donut-center"><b class="num">${money(spendTot)}</b><span>paid out</span></div></div>
+        <div class="legend-list">${spend.map(([l, v, c]) => `<div class="lg-row"><i style="background:${c}"></i><span>${esc(l)}</span><b class="num">${money(v)}</b><em class="num">${spendTot ? pct(v / spendTot, 0) : ''}</em></div>`).join('') || '<div class="muted">Nothing paid out in this period.</div>'}</div>
+      </div>
+    </div>` : ''}
+
+    <div class="grid cols-2 stagger" style="margin-top:16px">
+      <div class="card"><div class="card-head"><div><h3>Purchases by month</h3><p>Amount spent and pieces bought</p></div><button class="btn sm" data-go="purchases">Open</button></div><div class="chart-box sm"><canvas id="c-pur"></canvas></div></div>
+      <div class="card"><div class="card-head"><div><h3>Top products</h3><p>By money spent · ${esc(L.periodLabel())}</p></div><button class="btn sm" data-go="pricelist">Price list</button></div>
+        <div class="rank">${econ.slice(0, 6).map((x, i) => `<div class="rank-row">
           <span class="rank-n">${i + 1}</span>
-          <div class="rank-main"><div class="rank-name">${esc(x.p.name)}</div><div class="bar thin"><i data-w="${(x.units / maxUnits) * 100}"></i></div><div class="faint" style="font-size:12px">${esc(x.cat?.name || 'No category')} · spent ${money(x.spent)}</div></div>
-          <div class="rank-val"><b class="num">${x.units}</b><span class="${x.estProfit == null ? 'faint' : x.estProfit >= 0 ? 'good' : 'bad'}">${x.estProfit == null ? 'no sale price' : money(x.estProfit)}</span></div>
-        </div>`).join('') || '<div class="muted">No orders in this period.</div>'}</div></div>
-      <div class="card"><h3>Needs attention <small>${alerts.length} items</small></h3><div class="bars">
+          <div class="rank-main"><div class="rank-name">${esc(x.p.name)}</div><div class="bar thin"><i data-w="${(x.spent / maxSpent) * 100}"></i></div><div class="rank-meta">${esc(x.cat?.name || 'No category')}</div></div>
+          <div class="rank-val"><b class="num">${money(x.spent)}</b><span class="faint">${x.units} pcs</span></div>
+        </div>`).join('') || '<div class="muted">No purchases in this period.</div>'}</div></div>
+    </div>
+
+    <div class="grid cols-2 stagger" style="margin-top:16px">
+      <div class="card"><div class="card-head"><div><h3>Needs attention</h3><p>${alerts.length ? `${alerts.length} thing${alerts.length > 1 ? 's' : ''} to check` : 'Nothing to fix'}</p></div></div><div class="bars">
         ${alerts.length ? alerts.map((a, i) => `<button type="button" class="alert" data-alert="${i}"><span class="dot" style="background:var(--${a.c})"></span><div><b>${esc(a.t)}</b><span class="muted">${esc(a.d)}</span></div><span class="go">→</span></button>`).join('') : `<div class="alert"><span class="dot" style="background:var(--good)"></span><div><b>All good</b><span class="muted">Nothing needs fixing right now.</span></div></div>`}
       </div></div>
+      <div class="card"><div class="card-head"><div><h3>Order status</h3><p>${st.lines} lines · ${st.delivered} delivered · return rate ${pct(st.returnRate)}</p></div></div>
+        <div class="bars">${STATUSES.map((s) => { const n = st.byStatus[s] || 0; return `<div class="bar-row"><span>${pill(s)}</span><div class="bar"><i class="s-${s}" data-w="${st.lines ? (n / st.lines) * 100 : 0}"></i></div><span class="num" style="text-align:right">${n}</span></div>`; }).join('')}
+          <div class="bar-row"><span><span class="pill plain tag">Re-dispatched</span></span><div class="bar"><i data-w="${st.lines ? (st.redispatched / st.lines) * 100 : 0}"></i></div><span class="num" style="text-align:right">${st.redispatched}</span></div></div>
+      </div>
     </div>
-    ${fin ? `<div class="card stagger-1" style="margin-top:14px"><h3>Ad spend vs. orders <small>cost per order</small></h3><div class="chart-box sm"><canvas id="c-ads"></canvas></div></div>` : ''}`;
+    ${fin ? `<div class="card stagger-1" style="margin-top:16px"><div class="card-head"><div><h3>Ad spend vs. orders</h3><p>Monthly spend and what each order cost</p></div><button class="btn sm" data-go="ads">Ad spend</button></div><div class="chart-box sm"><canvas id="c-ads"></canvas></div></div>` : ''}`;
 
   $$('[data-alert]', el).forEach((b) => b.addEventListener('click', () => { const a = alerts[+b.dataset.alert]; L.go(a.go, a.f); }));
-  $('#q-order')?.addEventListener('click', () => orderForm());
+  $$('[data-go]', el).forEach((b) => b.addEventListener('click', () => L.go(b.dataset.go)));
+  $('#q-buy')?.addEventListener('click', () => purchaseForm());
+  $('#q-due')?.addEventListener('click', () => L.go('purchases'));
   $('#q-settle')?.addEventListener('click', () => { finTab = 'settle'; finForm(); });
   $('#q-refresh').addEventListener('click', async () => { await L.loadStoreData(); L.renderView(); L.toast('Data refreshed'); });
   L.countUp(el); L.growBars(el);
 
   const c = L.chartColors();
-  const grad = (ctx, c1, c2) => { const g = ctx.createLinearGradient(0, 0, 0, 300); g.addColorStop(0, c1); g.addColorStop(1, c2); return g; };
-  const sc = $('#c-status');
-  L.makeChart(sc, {
-    type: 'doughnut',
-    data: { labels: STATUSES, datasets: [{ data: STATUSES.map((s) => st.byStatus[s] || 0), backgroundColor: [c.info, c.accent, c.good, c.bad, '#f97316', c.faint], borderWidth: 0, hoverOffset: 6 }] },
-    options: { maintainAspectRatio: false, cutout: '74%', plugins: { legend: { display: false } }, animation: L.reduceMotion() ? false : { animateRotate: true, duration: 1200 } },
-  });
+  const grad = (ctx, c1, c2, h = 300) => { const g = ctx.createLinearGradient(0, 0, 0, h); g.addColorStop(0, c1); g.addColorStop(1, c2); return g; };
+  const kfmt = (v) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : v);
+  const moneyTip = { callbacks: { label: (x) => `${x.dataset.label}: ${money(x.raw)}` } };
+  // purchases by month
+  { const cv = $('#c-pur'); const ctx = cv.getContext('2d');
+    L.makeChart(cv, { type: 'bar', data: { labels: pmk.map(monthLabel), datasets: [
+      { label: 'Spent', data: pmk.map((k) => sum(pm[k], (o) => num(o.unit_cost) * num(o.qty))), backgroundColor: grad(ctx, 'rgba(124,92,255,.95)', 'rgba(124,92,255,.35)', 220), borderRadius: 6, maxBarThickness: 22, yAxisID: 'y' },
+      { label: 'Pieces', type: 'line', data: pmk.map((k) => sum(pm[k], 'qty')), borderColor: c.accent2, backgroundColor: c.accent2, tension: .4, pointRadius: 2, borderWidth: 2, yAxisID: 'y1' }] },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: (x) => (x.dataset.yAxisID === 'y' ? `Spent: ${money(x.raw)}` : `Pieces: ${x.raw}`) } } },
+        scales: { y: { ticks: { callback: kfmt }, grid: { color: c.grid } }, y1: { position: 'right', grid: { display: false }, beginAtZero: true }, x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } } } } }); }
   if (fin) {
+    // net-profit sparkline
+    const sp = allLedger.slice(-12); const sc = $('#c-spark'); const sctx = sc.getContext('2d');
+    L.makeChart(sc, { type: 'line', data: { labels: sp.map((r) => monthLabel(r.k)), datasets: [{ label: 'Net', data: sp.map((r) => r.net), borderColor: c.good, backgroundColor: grad(sctx, 'rgba(52,211,153,.28)', 'rgba(52,211,153,0)', 90), fill: true, tension: .4, pointRadius: 0, borderWidth: 2 }] },
+      options: { maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: moneyTip }, scales: { x: { display: false }, y: { display: false } } } });
     const cv = $('#c-cash'); const ctx = cv.getContext('2d');
     L.makeChart(cv, {
       type: 'bar',
       data: { labels: ledger.map((r) => monthLabel(r.k)), datasets: [
-        { label: 'Received from Daraz', data: ledger.map((r) => r.received), backgroundColor: grad(ctx, 'rgba(34,211,238,.95)', 'rgba(34,211,238,.35)'), borderRadius: 7, maxBarThickness: 26 },
-        { label: 'Paid out', data: ledger.map((r) => r.costs), backgroundColor: grad(ctx, 'rgba(124,92,255,.95)', 'rgba(124,92,255,.35)'), borderRadius: 7, maxBarThickness: 26 },
-        { label: 'Net', type: 'line', data: ledger.map((r) => r.net), borderColor: c.good, backgroundColor: c.good, tension: .4, pointRadius: 3, pointHoverRadius: 6, borderWidth: 2.5 },
+        { label: 'Received from Daraz', data: ledger.map((r) => r.received), backgroundColor: grad(ctx, 'rgba(34,211,238,.95)', 'rgba(34,211,238,.35)'), borderRadius: 6, maxBarThickness: 22 },
+        { label: 'Paid out', data: ledger.map((r) => r.costs), backgroundColor: grad(ctx, 'rgba(124,92,255,.95)', 'rgba(124,92,255,.35)'), borderRadius: 6, maxBarThickness: 22 },
+        { label: 'Net', type: 'line', data: ledger.map((r) => r.net), borderColor: c.good, backgroundColor: c.good, tension: .4, pointRadius: 2, pointHoverRadius: 6, borderWidth: 2.5 },
       ] },
-      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: (x) => `${x.dataset.label}: ${money(x.raw)}` } } }, scales: { y: { ticks: { callback: (v) => `${v / 1000}k` }, grid: { color: c.grid } }, x: { grid: { display: false } } } },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' }, tooltip: moneyTip }, scales: { y: { ticks: { callback: kfmt }, grid: { color: c.grid } }, x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 9 } } } },
     });
+    L.makeChart($('#c-spend'), { type: 'doughnut', data: { labels: spend.map((x) => x[0]), datasets: [{ data: spend.map((x) => x[1]), backgroundColor: spend.map((x) => x[2]), borderWidth: 0, hoverOffset: 6 }] },
+      options: { maintainAspectRatio: false, cutout: '76%', plugins: { legend: { display: false }, tooltip: { callbacks: { label: (x) => `${x.label}: ${money(x.raw)}` } } }, animation: L.reduceMotion() ? false : { animateRotate: true, duration: 1200 } } });
     const ads = [...S.data.ads].filter((a) => L.inPeriod(a.month)).sort((a, b) => a.month.localeCompare(b.month));
     const ac = $('#c-ads'); const actx = ac.getContext('2d');
     L.makeChart(ac, {
       type: 'bar',
       data: { labels: ads.map((a) => monthLabel(monthKey(a.month))), datasets: [
-        { label: 'Ad spend', data: ads.map((a) => num(a.amount)), backgroundColor: grad(actx, 'rgba(124,92,255,.9)', 'rgba(124,92,255,.3)'), borderRadius: 7, maxBarThickness: 30, yAxisID: 'y' },
-        { label: 'Cost per order', type: 'line', data: ads.map((a) => (num(a.orders) ? num(a.amount) / num(a.orders) : null)), borderColor: c.warn, backgroundColor: c.warn, tension: .35, borderWidth: 2.5, yAxisID: 'y1' },
+        { label: 'Ad spend', data: ads.map((a) => num(a.amount)), backgroundColor: grad(actx, 'rgba(251,191,36,.9)', 'rgba(251,191,36,.3)', 220), borderRadius: 6, maxBarThickness: 24, yAxisID: 'y' },
+        { label: 'Cost per order', type: 'line', data: ads.map((a) => (num(a.orders) ? num(a.amount) / num(a.orders) : null)), borderColor: c.accent, backgroundColor: c.accent, tension: .35, borderWidth: 2.5, pointRadius: 2, yAxisID: 'y1' },
       ] },
-      options: { maintainAspectRatio: false, plugins: { legend: { position: 'bottom' }, tooltip: { callbacks: { label: (x) => `${x.dataset.label}: ${money(x.raw)}` } } }, scales: { y: { position: 'left' }, y1: { position: 'right', grid: { display: false } }, x: { grid: { display: false } } } },
+      options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, plugins: { legend: { position: 'bottom' }, tooltip: moneyTip }, scales: { y: { position: 'left', ticks: { callback: kfmt } }, y1: { position: 'right', grid: { display: false } }, x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 9 } } } },
     });
-  } else {
-    const m = groupBy(orders.filter((o) => o.purpose === 'Daraz'), (o) => monthKey(o.order_date));
-    const keys = Object.keys(m).sort();
-    L.makeChart($('#c-orders'), { type: 'bar', data: { labels: keys.map(monthLabel), datasets: [{ label: 'Units', data: keys.map((k) => sum(m[k], 'qty')), backgroundColor: c.accent, borderRadius: 7 }] }, options: { maintainAspectRatio: false, plugins: { legend: { display: false } } } });
   }
 }
 
