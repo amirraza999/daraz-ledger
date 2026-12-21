@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '8';
+const APP_VERSION = '9';
 (() => {
 'use strict';
 
@@ -80,7 +80,10 @@ const DEFAULT_SETTINGS = {
 // ---------- permissions (mirror of database rules; the database is the real gatekeeper) ----------
 const role = () => (S.profile?.active ? S.profile.role : null);
 const isAdmin = () => role() === 'admin';
-const canFinance = () => ['admin', 'manager'].includes(role()) || !!S.profile?.perms?.finance;
+// 'Purchases only' users (staff/viewer with perms.purchases_only) see just Purchases and the Price list.
+const purchasesOnly = () => !!role() && !['admin', 'manager'].includes(role()) && !!S.profile?.perms?.purchases_only;
+const PO_VIEWS = ['purchases', 'pricelist'];
+const canFinance = () => !purchasesOnly() && (['admin', 'manager'].includes(role()) || !!S.profile?.perms?.finance);
 const canWrite = (t) => {
   const r = role();
   if (r === 'admin' || r === 'manager') return true;
@@ -437,11 +440,16 @@ const NAV = [
   ['calculator', 'FBM / FBD Calculator', 'calc'],
   ['settings', 'Settings', 'gear'],
 ];
-const MOBILE_NAV = [['dashboard', 'Home', 'dash'], ['orders', 'Orders', 'orders'], ['purchases', 'Purchases', 'cart'], ['products', 'Products', 'box'], ['more', 'More', 'more']];
+const FULL_MOBILE_NAV = [['dashboard', 'Home', 'dash'], ['orders', 'Orders', 'orders'], ['purchases', 'Purchases', 'cart'], ['products', 'Products', 'box'], ['more', 'More', 'more']];
+const PO_MOBILE_NAV = [['purchases', 'Purchases', 'cart'], ['pricelist', 'Prices', 'tag'], ['more', 'More', 'more']];
+let MOBILE_NAV = FULL_MOBILE_NAV;
+const navAllowed = (n) => (!n[3] || n[3]()) && (!purchasesOnly() || PO_VIEWS.includes(n[0]));
 
 function renderShell() {
   const st = store();
-  const navItems = NAV.filter((n) => !n[3] || n[3]());
+  MOBILE_NAV = purchasesOnly() ? PO_MOBILE_NAV : FULL_MOBILE_NAV;
+  if (purchasesOnly() && !PO_VIEWS.includes(S.view)) S.view = 'purchases';
+  const navItems = NAV.filter(navAllowed);
   $('#app').innerHTML = `<div class="shell">
     <aside class="side">
       <div class="brand"><div class="logo">D</div><div>Daraz Ledger<div class="faint" style="font-size:12px;font-weight:600">${esc(st?.name || 'No store')}</div></div></div>
@@ -490,7 +498,7 @@ function renderShell() {
 }
 
 function openMoreMenu() {
-  const items = NAV.filter((n) => (!n[3] || n[3]()) && !MOBILE_NAV.some((m) => m[0] === n[0]));
+  const items = NAV.filter((n) => navAllowed(n) && !MOBILE_NAV.some((m) => m[0] === n[0]));
   const m = modal({
     title: 'More',
     body: `<div class="bars">${items.map(([k, l, i]) => `<button type="button" class="nav-item" data-more="${k}">${icon(i)}${esc(l)}</button>`).join('')}
@@ -520,6 +528,7 @@ function go(view, filters) {
 }
 
 function renderView() {
+  if (purchasesOnly() && !PO_VIEWS.includes(S.view)) S.view = 'purchases';
   destroyCharts();
   const V = window.Views;
   const el = $('#view');
@@ -632,7 +641,7 @@ if ('serviceWorker' in navigator && location.protocol === 'https:') {
 // expose for views.js
 window.Ledger = {
   sb, S, $, $$, esc, num, nOrNull, money, pct, monthKey, monthLabel, dateLabel, today, sum, groupBy, debounce, icon,
-  store, settings, DEFAULT_SETTINGS, isAdmin, canFinance, canWrite, canDelete, role, toast, save, remove, friendlyError,
+  store, settings, DEFAULT_SETTINGS, isAdmin, canFinance, purchasesOnly, canWrite, canDelete, role, toast, save, remove, friendlyError,
   fetchAll, refresh, loadStoreData, renderView, renderShell, go, periodLabel, inPeriod, monthInPeriod, periodRange,
   darazCalc, orderStats, monthlyLedger, productEconomics, avgRiderPerParcel, dataAlerts, downloadCSV,
   prevPeriodRange, inRange, monthInRange, countUp, growBars, reduceMotion,

@@ -443,3 +443,29 @@ table { font-size: 14px; }
 .card:has(> .chart-box) { display: flex; flex-direction: column; }
 .card > .chart-box { flex: 1 1 auto; min-height: 240px; height: auto; }
 .card > .chart-box > canvas { position: absolute; inset: 0; }
+
+/* v9 – purchases filters, payment tags, warnings */
+.filter-card { padding: 14px 16px; position: relative; }
+.filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; }
+.filter-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; min-width: 0; }
+.filter-grid .f-search { grid-column: span 2; }
+@media (max-width: 640px) { .filter-grid { grid-template-columns: 1fr 1fr; } .filter-grid .f-search { grid-column: 1 / -1; } }
+.filter-row2 { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 12px; }
+.big-seg button { padding: 8px 14px; font-size: 14px; }
+.big-seg button b { margin-left: 4px; opacity: .75; }
+.big-seg button.on.paid { color: var(--good); }
+.big-seg button.on.pending { color: var(--warn); }
+.btn.warn-on { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.fchip { border: 1px solid var(--line); background: var(--card-2); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.fchip:hover { border-color: var(--bad); }
+.kpi-btn { text-align: left; cursor: pointer; font: inherit; color: inherit; width: 100%; }
+.kpi-btn:hover { transform: translateY(-1px); }
+.paytag { display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 999px; padding: 4px 10px; font-weight: 700; font-size: 12.5px; cursor: pointer; white-space: nowrap; font-family: inherit; }
+span.paytag { cursor: default; }
+.paytag.paid { color: var(--good); background: color-mix(in srgb, var(--good) 15%, transparent); }
+.paytag.pending { color: var(--warn); background: color-mix(in srgb, var(--warn) 18%, transparent); }
+.paytag.sm { padding: 2px 8px; font-size: 12px; }
+.warn-ic { color: var(--warn); font-weight: 700; cursor: help; }
+tr.row-warn td { background: color-mix(in srgb, var(--warn) 7%, transparent); }
+.issue-card { border-color: color-mix(in srgb, var(--warn) 50%, var(--line)); background: color-mix(in srgb, var(--warn) 5%, var(--card)); }
+.day-head { display: flex; gap: 8px; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }

@@ -501,84 +501,192 @@ function priceForm(productId = '', vendorId = '') {
 }
 
 // =========================================================== PURCHASES (daily buying from vendors, paid / pending, month-wise)
-let purMonth = '';   // '' = all months, else 'YYYY-MM'
+let purMonth = '';   // '' = all months, else 'YYYY-MM' (used by export too)
 let purVendor = '';  // '' = all vendors
+const PF = { q: '', product: '', pay: '', period: 'all', from: '', to: '', issues: false };
+
+// Things on a purchase line that look wrong, so they can be checked.
+const ISSUE_LABEL = { noprice: 'No price', novendor: 'No vendor', price: 'Price differs from price list', dup: 'Possible double entry', old: 'Pending for a long time', future: 'Date in the future', qty: 'Unusual quantity', noproduct: 'Product removed' };
+function purchaseIssues(orders) {
+  const D = S.data; const t = today(); const out = {};
+  const dupKey = (o) => [o.order_date, o.product_id, (o.variant || '').toLowerCase(), o.qty, o.unit_cost, o.vendor_id].join('|');
+  const dups = groupBy(orders, dupKey);
+  const qtys = groupBy(orders, (o) => o.product_id);
+  const median = {};
+  for (const [k, rows] of Object.entries(qtys)) { const q = rows.map((o) => num(o.qty)).sort((a, b) => a - b); median[k] = q[Math.floor(q.length / 2)] || 1; }
+  const days = (d) => Math.round((Date.parse(t) - Date.parse(d)) / 86400000);
+  for (const o of orders) {
+    const list = [];
+    if (!D.productById[o.product_id]) list.push(['noproduct', 'This product was deleted']);
+    if (o.unit_cost == null) list.push(['noprice', 'No price – total is counted as Rs 0']);
+    else if (num(o.unit_cost) === 0) list.push(['noprice', 'Price is Rs 0 – was it free, or is the price missing?']);
+    if (!o.vendor_id) list.push(['novendor', 'No vendor chosen']);
+    const lp = D.curPrice[o.vendor_id + '|' + o.product_id] || D.curPriceByProduct[o.product_id];
+    if (o.unit_cost != null && num(o.unit_cost) > 0 && lp && num(lp.price) > 0 && Math.abs(num(o.unit_cost) - num(lp.price)) / num(lp.price) > 0.1)
+      list.push(['price', `Price ${money(o.unit_cost)} but price list says ${money(lp.price)}`]);
+    if ((dups[dupKey(o)] || []).length > 1) list.push(['dup', `Same product, qty and price entered ${dups[dupKey(o)].length}× on this day`]);
+    if (o.vendor_paid !== 'Paid' && o.order_date && days(o.order_date) > 30) list.push(['old', `Pending for ${days(o.order_date)} days`]);
+    if (o.order_date && o.order_date > t) list.push(['future', 'Date is in the future']);
+    if (num(o.qty) >= 10 && num(o.qty) > 4 * (median[o.product_id] || 1)) list.push(['qty', `Qty ${o.qty} – usually ${median[o.product_id]}`]);
+    const ok = new Set(String(o.checked_issues || '').split(',').filter(Boolean));
+    const open = list.filter(([c]) => !ok.has(c));
+    if (open.length) out[o.id] = open;
+  }
+  return out;
+}
+const warnIcon = (title) => `<span class="warn-ic" title="${esc(title)}" aria-label="Needs checking">⚠</span>`;
+
+function purPeriodRange() {
+  const t = today(); const ym = t.slice(0, 7);
+  const end = (k) => { const [y, m] = k.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10); };
+  const back = (n) => new Date(Date.parse(t) - n * 86400000).toISOString().slice(0, 10);
+  const lm = (() => { const [y, m] = ym.split('-').map(Number); return m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`; })();
+  switch (PF.period) {
+    case 'today': return [t, t];
+    case '7d': return [back(6), t];
+    case '30d': return [back(29), t];
+    case 'tm': return [ym + '-01', end(ym)];
+    case 'lm': return [lm + '-01', end(lm)];
+    case 'custom': return [PF.from || '', PF.to || ''];
+    default: return /^\d{4}-\d{2}$/.test(PF.period) ? [PF.period + '-01', end(PF.period)] : ['', ''];
+  }
+}
+
 function purchases(el) {
   const D = S.data; const fin = L.canFinance(); const canW = L.canWrite('orders');
   const lineTotal = (o) => num(o.unit_cost) * num(o.qty);
-  const all = D.orders.filter((o) => !purVendor || o.vendor_id === purVendor);
-  const pays = D.vpay.filter((p) => !purVendor || p.vendor_id === purVendor);
-  // month-wise summary
-  const months = {};
-  const bucket = (k) => (months[k] = months[k] || { lines: 0, units: 0, bought: 0, paidLines: 0, pending: 0, transferred: 0, noCost: 0 });
-  for (const o of all) {
-    const b = bucket(monthKey(o.order_date)); b.lines++; b.units += num(o.qty); b.bought += lineTotal(o);
-    if (o.unit_cost == null) b.noCost++;
-    if (o.vendor_paid === 'Paid') b.paidLines += lineTotal(o); else b.pending += lineTotal(o);
-  }
-  for (const p of pays) bucket(monthKey(p.pay_date)).transferred += num(p.amount);
-  const mkeys = Object.keys(months).filter(Boolean).sort().reverse();
-  if (purMonth && !months[purMonth]) purMonth = '';
-  const shown = all.filter((o) => !purMonth || monthKey(o.order_date) === purMonth)
-    .sort((a, b) => (b.order_date || '').localeCompare(a.order_date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
-  const tot = { bought: sum(shown, lineTotal), paid: sum(shown.filter((o) => o.vendor_paid === 'Paid'), lineTotal), pending: sum(shown.filter((o) => o.vendor_paid !== 'Paid'), lineTotal), units: sum(shown, 'qty') };
-  const byDay = groupBy(shown, (o) => o.order_date || '');
-  const psum = purchaseSummary(shown);
   const vName = (id) => D.vendorById[id]?.name || '—';
   const pName = (id) => D.productById[id]?.name || '(product removed)';
+  const issues = purchaseIssues(D.orders);
+  const [from, to] = purPeriodRange();
+  purMonth = /^\d{4}-\d{2}$/.test(PF.period) ? PF.period : PF.period === 'tm' || PF.period === 'lm' ? from.slice(0, 7) : '';
+  const words = PF.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const base = D.orders.filter((o) => (!purVendor || o.vendor_id === purVendor) && (!PF.product || o.product_id === PF.product)
+    && (!from || (o.order_date || '') >= from) && (!to || (o.order_date || '') <= to)
+    && (!words.length || words.every((w) => [pName(o.product_id), o.variant, o.notes, vName(o.vendor_id), o.daraz_order_no].join(' ').toLowerCase().includes(w))));
+  const shown = base.filter((o) => (!PF.pay || (PF.pay === 'Paid' ? o.vendor_paid === 'Paid' : o.vendor_paid !== 'Paid')) && (!PF.issues || issues[o.id]))
+    .sort((a, b) => (b.order_date || '').localeCompare(a.order_date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
+  const paidRows = base.filter((o) => o.vendor_paid === 'Paid'); const pendRows = base.filter((o) => o.vendor_paid !== 'Paid');
+  const issueRows = shown.filter((o) => issues[o.id]);
+  const allIssues = Object.keys(issues).length;
+  const pays = D.vpay.filter((p) => (!purVendor || p.vendor_id === purVendor) && (!from || p.pay_date >= from) && (!to || p.pay_date <= to));
+
+  // month-wise summary of what is shown
+  const months = {};
+  for (const o of shown) {
+    const b = (months[monthKey(o.order_date)] ||= { lines: 0, units: 0, bought: 0, paid: 0, pending: 0, issues: 0 });
+    b.lines++; b.units += num(o.qty); b.bought += lineTotal(o);
+    if (o.vendor_paid === 'Paid') b.paid += lineTotal(o); else b.pending += lineTotal(o);
+    if (issues[o.id]) b.issues++;
+  }
+  const mkeys = Object.keys(months).filter(Boolean).sort().reverse();
+  const allMonths = [...new Set(D.orders.map((o) => monthKey(o.order_date)).filter(Boolean))].sort().reverse();
+  const byDay = groupBy(shown, (o) => o.order_date || '');
+  const psum = purchaseSummary(shown);
+  const prodOpts = [...new Set(D.orders.map((o) => o.product_id))].map((id) => [id, pName(id)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const periodOpts = [['all', 'All dates'], ['today', 'Today'], ['7d', 'Last 7 days'], ['30d', 'Last 30 days'], ['tm', 'This month'], ['lm', 'Last month'], ...allMonths.map((k) => [k, monthLabel(k)]), ['custom', 'Custom dates…']];
+  const active = [purVendor && ['vendor', 'Vendor: ' + vName(purVendor)], PF.product && ['product', pName(PF.product)], PF.period !== 'all' && ['period', from || to ? `${from ? dateLabel(from) : '…'} – ${to ? dateLabel(to) : '…'}` : 'Dates'],
+    PF.pay && ['pay', PF.pay], PF.issues && ['issues', '⚠ Only issues'], PF.q && ['q', `“${PF.q}”`]].filter(Boolean);
+  const payBtn = (row) => canW ? `<button type="button" class="paytag ${row.vendor_paid === 'Paid' ? 'paid' : 'pending'}" data-ptog="${row.id}" title="Tap to switch Paid / Pending">${row.vendor_paid === 'Paid' ? '✓ Paid' : '● Pending'}</button>`
+    : `<span class="paytag ${row.vendor_paid === 'Paid' ? 'paid' : 'pending'}">${row.vendor_paid === 'Paid' ? '✓ Paid' : '● Pending'}</span>`;
 
   el.innerHTML = `
   <div class="hero-head"><div><div class="eyebrow">${esc(L.store()?.name || '')} · purchases from vendors</div>
-    <h1 style="margin:4px 0 2px">Purchases</h1><p class="faint" style="margin:0">Every product you buy, the day you buy it – with the vendor, price and whether it is paid.</p></div>
+    <h1 style="margin:4px 0 2px">Purchases</h1><p class="faint" style="margin:0">Har purchase – date, vendor, price aur Paid / Pending. Filter karein, totals check karein, ⚠ wali lines verify karein.</p></div>
     <div class="chip-row">${canW ? `<button class="btn primary" id="pu-add">${icon('plus')}Add purchase</button>` : ''}<button class="btn" id="pu-csv">${icon('dl')}Export</button></div></div>
-  <div class="toolbar" style="margin-top:12px">
-    ${sel('pu-vendor', [['', 'All vendors'], ...D.vendors.map((v) => [v.id, v.name])], purVendor).replace('name="pu-vendor"', 'id="pu-vendor" style="width:auto"')}
-    ${sel('pu-month', [['', 'All months'], ...mkeys.map((k) => [k, monthLabel(k)])], purMonth).replace('name="pu-month"', 'id="pu-month" style="width:auto"')}
+
+  <div class="card filter-card" style="margin-top:12px">
+    <div class="filter-grid">
+      <label class="f-search"><span>Search</span><input class="input" id="pf-q" type="search" placeholder="Product, variant, notes, vendor…" value="${esc(PF.q)}" autocomplete="off"></label>
+      <label><span>Date</span>${sel('pf-period', periodOpts, PF.period).replace('name="pf-period"', 'id="pf-period"')}</label>
+      ${PF.period === 'custom' ? `<label><span>From</span><input class="input" type="date" id="pf-from" value="${esc(PF.from)}"></label><label><span>To</span><input class="input" type="date" id="pf-to" value="${esc(PF.to)}"></label>` : ''}
+      <label><span>Vendor</span>${sel('pf-vendor', [['', 'All vendors'], ...D.vendors.map((v) => [v.id, v.name])], purVendor).replace('name="pf-vendor"', 'id="pf-vendor"')}</label>
+      <label><span>Product</span>${sel('pf-product', [['', 'All products'], ...prodOpts], PF.product).replace('name="pf-product"', 'id="pf-product"')}</label>
+    </div>
+    <div class="filter-row2">
+      <div class="seg big-seg" role="group" aria-label="Payment status">
+        <button data-pay="" class="${!PF.pay ? 'on' : ''}">All <b class="num">${base.length}</b></button>
+        <button data-pay="Paid" class="${PF.pay === 'Paid' ? 'on paid' : ''}">✓ Paid <b class="num">${paidRows.length}</b></button>
+        <button data-pay="Pending" class="${PF.pay === 'Pending' ? 'on pending' : ''}">● Pending <b class="num">${pendRows.length}</b></button>
+      </div>
+      <button class="btn ${PF.issues ? 'warn-on' : ''}" id="pf-issues">⚠ Issues to check <b class="num">${allIssues}</b></button>
+      ${active.length ? `<div class="chip-row active-chips">${active.map(([k, l]) => `<button class="fchip" data-clr="${k}">${esc(l)} ✕</button>`).join('')}<button class="btn sm ghost" id="pf-clear">Clear all</button></div>` : ''}
+    </div>
   </div>
+
   <div class="grid kpis stagger" style="margin-top:12px">
-    ${kpi(purMonth ? `Bought in ${monthLabel(purMonth)}` : 'Bought (all time)', money(tot.bought), `${shown.length} lines · ${tot.units} units`)}
-    ${kpi('Paid', money(tot.paid), 'lines marked Paid', 'good')}
-    ${kpi('Pending', money(tot.pending), `${shown.filter((o) => o.vendor_paid !== 'Paid').length} lines still to pay`, tot.pending ? 'bad' : '')}
-    ${fin ? kpi('Money transferred', money(sum(pays.filter((p) => !purMonth || monthKey(p.pay_date) === purMonth), 'amount')), 'bank transfers to vendors (Finance)') : ''}
+    ${kpi('Total purchased', money(sum(shown, lineTotal)), `${shown.length} lines · ${sum(shown, 'qty')} units`)}
+    <button class="card kpi good kpi-btn" data-pay="Paid"><div class="label">✓ Paid</div><div class="value num">${money(sum(paidRows, lineTotal))}</div><div class="sub">${paidRows.length} lines · tap to show</div></button>
+    <button class="card kpi ${pendRows.length ? 'bad' : ''} kpi-btn" data-pay="Pending"><div class="label">● Pending – still to pay</div><div class="value num">${money(sum(pendRows, lineTotal))}</div><div class="sub">${pendRows.length} lines · tap to show</div></button>
+    ${fin ? kpi('Money transferred', money(sum(pays, 'amount')), `${pays.length} bank transfers to vendors`) : ''}
   </div>
 
-  <div class="card" style="margin-top:14px"><div class="section-title" style="margin-top:0"><h3>Month by month</h3><span class="faint">tap a month to see its purchases</span></div>
-    <div class="table-wrap"><table><thead><tr><th>Month</th><th class="r">Lines</th><th class="r">Units</th><th class="r">Purchased</th><th class="r">Paid</th><th class="r">Pending</th>${fin ? '<th class="r">Transferred</th>' : ''}</tr></thead><tbody>
-    ${mkeys.map((k) => { const b = months[k]; return `<tr class="click ${k === purMonth ? 'on' : ''}" data-pm="${k}" style="cursor:pointer"><td><b>${monthLabel(k)}</b>${b.noCost ? ` <span class="faint" style="font-size:12px">· ${b.noCost} without price</span>` : ''}</td><td class="r num">${b.lines}</td><td class="r num">${b.units}</td><td class="r num"><b>${money(b.bought)}</b></td><td class="r num good">${money(b.paidLines)}</td><td class="r num ${b.pending ? 'bad' : ''}">${money(b.pending)}</td>${fin ? `<td class="r num">${money(b.transferred)}</td>` : ''}</tr>`; }).join('') || `<tr><td colspan="7" class="faint">No purchases yet.</td></tr>`}
-    </tbody></table></div></div>
+  ${issueRows.length ? `<div class="card issue-card" style="margin-top:14px">
+    <div class="section-title" style="margin-top:0"><h3>⚠ ${issueRows.length} line${issueRows.length > 1 ? 's' : ''} to check</h3><span class="faint">open to fix it, or press “OK” once you have checked it</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Date</th><th>Product</th><th>What looks wrong</th><th class="r">Total</th><th></th></tr></thead><tbody>
+    ${issueRows.slice(0, 60).map((o) => `<tr><td class="num">${esc(dateLabel(o.order_date))}</td><td><b>${esc(pName(o.product_id))}</b>${o.variant ? ` <span class="pill">${esc(o.variant)}</span>` : ''}<div class="faint" style="font-size:12px">${esc(vName(o.vendor_id))} · qty ${o.qty}</div></td>
+      <td class="wrap">${issues[o.id].map(([c, t]) => `<div class="warn"><b>${esc(ISSUE_LABEL[c])}</b> – ${esc(t)}</div>`).join('')}</td><td class="r num">${money(lineTotal(o))}</td>
+      <td style="white-space:nowrap">${canW ? `${editBtn(`data-pe="${o.id}"`)} <button class="btn sm" data-pok="${o.id}" title="I checked this – it is correct">✓ OK</button>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>${issueRows.length > 60 ? `<p class="hint">Showing 60 of ${issueRows.length}. Use the filters to narrow it down.</p>` : ''}</div>` : ''}
 
-  <div class="card" style="margin-top:14px"><div class="section-title" style="margin-top:0"><h3>What you bought ${purMonth ? 'in ' + monthLabel(purMonth) : '(all time)'}</h3><span class="faint">product totals</span></div>
+  <div class="card" style="margin-top:14px"><div class="section-title" style="margin-top:0"><h3>Month by month</h3><span class="faint">tap a month to filter</span></div>
+    <div class="table-wrap"><table><thead><tr><th>Month</th><th class="r">Lines</th><th class="r">Units</th><th class="r">Purchased</th><th class="r">Paid</th><th class="r">Pending</th></tr></thead><tbody>
+    ${mkeys.map((k) => { const b = months[k]; return `<tr class="click ${k === purMonth ? 'on' : ''}" data-pm="${k}" style="cursor:pointer"><td><b>${monthLabel(k)}</b>${b.issues ? ` ${warnIcon(b.issues + ' line(s) to check')}<span class="warn" style="font-size:12px"> ${b.issues}</span>` : ''}</td><td class="r num">${b.lines}</td><td class="r num">${b.units}</td><td class="r num"><b>${money(b.bought)}</b></td><td class="r num good">${money(b.paid)}</td><td class="r num ${b.pending ? 'bad' : ''}">${money(b.pending)}</td></tr>`; }).join('') || emptyRow(6, 'No purchases for this filter.')}
+    </tbody><tfoot><tr><td>Total</td><td class="r num">${shown.length}</td><td class="r num">${sum(shown, 'qty')}</td><td class="r num">${money(sum(shown, lineTotal))}</td><td class="r num">${money(sum(mkeys, (k) => months[k].paid))}</td><td class="r num">${money(sum(mkeys, (k) => months[k].pending))}</td></tr></tfoot></table></div></div>
+
+  <div class="card" style="margin-top:14px"><div class="section-title" style="margin-top:0"><h3>Product totals</h3><span class="faint">for the filter above</span></div>
     <div class="table-wrap"><table><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Times</th><th class="r">Avg price</th><th class="r">Total</th></tr></thead><tbody>
     ${psum.products.map((x) => `<tr><td><b>${esc(x.name)}</b></td><td class="r num">${x.units}</td><td class="r num faint">${x.lines}</td><td class="r num faint">${money(x.total / (x.units || 1))}</td><td class="r num"><b>${money(x.total)}</b></td></tr>`).join('') || emptyRow(5)}
     </tbody><tfoot><tr><td>Total</td><td class="r num">${psum.units}</td><td class="r num">${psum.lines}</td><td></td><td class="r num">${money(psum.total)}</td></tr></tfoot></table></div></div>
 
-  <div class="section-title"><h3>${purMonth ? monthLabel(purMonth) : 'All purchases'} – day by day</h3>${canW && shown.some((o) => o.vendor_paid !== 'Paid') ? `<button class="btn sm" id="pu-payall">${icon('check')}Mark all shown as Paid</button>` : ''}</div>
-  ${Object.keys(byDay).sort().reverse().map((d) => { const rows = byDay[d]; return `
-    <div class="card" style="margin-bottom:10px;padding:0">
-      <div style="display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)"><b>${d ? dateLabel(d) : 'No date'}</b><span class="faint">${rows.length} item${rows.length > 1 ? 's' : ''} · <b class="num" style="color:var(--text)">${money(sum(rows, lineTotal))}</b></span></div>
-      <div class="table-wrap" style="border:0;border-radius:0"><table><thead><tr><th>Product</th><th>Vendor</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th><th>Status</th><th></th></tr></thead><tbody>
-      ${rows.map((o) => `<tr><td><b>${esc(pName(o.product_id))}</b>${o.variant ? ` <span class="pill">${esc(o.variant)}</span>` : ''}${o.notes ? `<div class="faint" style="font-size:12px">${esc(o.notes)}</div>` : ''}</td><td>${esc(vName(o.vendor_id))}</td><td class="r num">${o.qty}</td><td class="r num">${o.unit_cost == null ? '<span class="warn">add price</span>' : money(o.unit_cost)}</td><td class="r num"><b>${money(lineTotal(o))}</b></td>
-        <td>${canW ? `<button type="button" class="pill ${o.vendor_paid === 'Paid' ? 'Delivered' : 'Returned'}" data-ptog="${o.id}" title="Tap to switch Paid / Pending" style="cursor:pointer;border:0">${o.vendor_paid === 'Paid' ? '✓ Paid' : '● Pending'}</button>` : esc(o.vendor_paid)}</td>
+  <div class="section-title"><h3>Day by day</h3>${canW && shown.some((o) => o.vendor_paid !== 'Paid') ? `<button class="btn sm" id="pu-payall">${icon('check')}Mark all shown as Paid</button>` : ''}</div>
+  ${Object.keys(byDay).sort().reverse().map((d) => { const rows = byDay[d]; const pend = rows.filter((o) => o.vendor_paid !== 'Paid'); const bad = rows.filter((o) => issues[o.id]).length; return `
+    <div class="card day-card" style="margin-bottom:10px;padding:0">
+      <div class="day-head"><b>${d ? dateLabel(d) : 'No date'}</b>${bad ? ` ${warnIcon(bad + ' line(s) to check')}` : ''}<span class="faint" style="margin-left:auto">${rows.length} item${rows.length > 1 ? 's' : ''} · ${pend.length ? `<span class="paytag pending sm">${money(sum(pend, lineTotal))} pending</span> · ` : '<span class="paytag paid sm">all paid</span> · '}<b class="num" style="color:var(--text)">${money(sum(rows, lineTotal))}</b></span></div>
+      <div class="table-wrap" style="border:0;border-radius:0"><table><thead><tr><th>Product</th><th>Vendor</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Total</th><th>Payment</th><th></th></tr></thead><tbody>
+      ${rows.map((o) => `<tr class="${issues[o.id] ? 'row-warn' : ''}"><td>${issues[o.id] ? warnIcon(issues[o.id].map(([, t]) => t).join(' · ')) + ' ' : ''}<b>${esc(pName(o.product_id))}</b>${o.variant ? ` <span class="pill">${esc(o.variant)}</span>` : ''}${o.notes ? `<div class="faint" style="font-size:12px">${esc(o.notes)}</div>` : ''}${issues[o.id] ? `<div class="warn" style="font-size:12px">${issues[o.id].map(([, t]) => esc(t)).join(' · ')}</div>` : ''}</td><td>${esc(vName(o.vendor_id))}</td><td class="r num">${o.qty}</td><td class="r num">${o.unit_cost == null ? '<span class="warn">add price</span>' : money(o.unit_cost)}</td><td class="r num"><b>${money(lineTotal(o))}</b></td>
+        <td>${payBtn(o)}</td>
         <td>${canW ? editBtn(`data-pe="${o.id}"`) : ''}</td></tr>`).join('')}
       </tbody></table></div></div>`; }).join('') || '<div class="card empty faint">No purchases for this filter.</div>'}`;
 
-  $('#pu-vendor', el).addEventListener('change', (e) => { purVendor = e.target.value; L.renderView(); });
-  $('#pu-month', el).addEventListener('change', (e) => { purMonth = e.target.value; L.renderView(); });
-  $$('[data-pm]', el).forEach((r) => r.addEventListener('click', () => { purMonth = purMonth === r.dataset.pm ? '' : r.dataset.pm; L.renderView(); }));
+  const rerender = () => L.renderView();
+  const q = $('#pf-q', el);
+  let qt; q.addEventListener('input', () => { clearTimeout(qt); qt = setTimeout(() => { PF.q = q.value; rerender(); const n = $('#pf-q'); if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); } }, 250); });
+  $('#pf-period', el).addEventListener('change', (e) => { PF.period = e.target.value; if (PF.period === 'custom' && !PF.from) { PF.from = today().slice(0, 7) + '-01'; PF.to = today(); } rerender(); });
+  $('#pf-from', el)?.addEventListener('change', (e) => { PF.from = e.target.value; rerender(); });
+  $('#pf-to', el)?.addEventListener('change', (e) => { PF.to = e.target.value; rerender(); });
+  $('#pf-vendor', el).addEventListener('change', (e) => { purVendor = e.target.value; rerender(); });
+  $('#pf-product', el).addEventListener('change', (e) => { PF.product = e.target.value; rerender(); });
+  $$('[data-pay]', el).forEach((b) => b.addEventListener('click', () => { PF.pay = PF.pay === b.dataset.pay && b.classList.contains('kpi-btn') ? '' : b.dataset.pay; rerender(); }));
+  $('#pf-issues', el).addEventListener('click', () => { PF.issues = !PF.issues; rerender(); });
+  $$('[data-clr]', el).forEach((b) => b.addEventListener('click', () => {
+    const k = b.dataset.clr;
+    if (k === 'vendor') purVendor = ''; else if (k === 'period') PF.period = 'all'; else if (k === 'issues') PF.issues = false; else PF[k] = '';
+    rerender();
+  }));
+  $('#pf-clear', el)?.addEventListener('click', () => { Object.assign(PF, { q: '', product: '', pay: '', period: 'all', from: '', to: '', issues: false }); purVendor = ''; rerender(); });
+  $$('[data-pm]', el).forEach((r) => r.addEventListener('click', () => { PF.period = PF.period === r.dataset.pm ? 'all' : r.dataset.pm; rerender(); }));
   $('#pu-add', el)?.addEventListener('click', () => purchaseForm());
   $$('[data-pe]', el).forEach((b) => b.addEventListener('click', () => purchaseForm(D.orders.find((o) => o.id === b.dataset.pe))));
+  $$('[data-pok]', el).forEach((b) => b.addEventListener('click', async () => {
+    const o = D.orders.find((x) => x.id === b.dataset.pok);
+    const codes = [...new Set([...String(o.checked_issues || '').split(',').filter(Boolean), ...(issues[o.id] || []).map(([c]) => c)])].join(',');
+    const { error } = await L.sb.from('orders').update({ checked_issues: codes }).eq('id', o.id);
+    if (error) return L.toast(L.friendlyError(error), true);
+    o.checked_issues = codes; L.toast('Marked as checked'); rerender();
+  }));
   $$('[data-ptog]', el).forEach((b) => b.addEventListener('click', async () => {
     const o = D.orders.find((x) => x.id === b.dataset.ptog); const next = o.vendor_paid === 'Paid' ? 'Pending' : 'Paid';
     const { error } = await L.sb.from('orders').update({ vendor_paid: next }).eq('id', o.id);
     if (error) return L.toast(L.friendlyError(error), true);
-    o.vendor_paid = next; L.toast(`Marked ${next}`); L.renderView();
+    o.vendor_paid = next; L.toast(`Marked ${next}`); rerender();
   }));
   $('#pu-payall', el)?.addEventListener('click', async () => {
     const ids = shown.filter((o) => o.vendor_paid !== 'Paid').map((o) => o.id);
     if (!confirm(`Mark ${ids.length} purchase line(s) as Paid?`)) return;
     const { error } = await L.sb.from('orders').update({ vendor_paid: 'Paid' }).in('id', ids);
     if (error) return L.toast(L.friendlyError(error), true);
-    await L.loadStoreData(); L.renderView(); L.toast('Marked as Paid');
+    await L.loadStoreData(); rerender(); L.toast('Marked as Paid');
   });
   $('#pu-csv', el).addEventListener('click', () => purchaseExport());
 }
@@ -778,8 +886,8 @@ function riders(el) {
       ${mkeys.map((k) => { const b = months[k]; return `<tr data-rm="${k}" class="${k === riderMonth ? 'on' : ''}" style="cursor:pointer"><td><b>${monthLabel(k)}</b></td><td class="r num">${b.n}</td><td class="r num">${b.parcels || '—'}</td><td class="r num"><b>${money(b.amount)}</b></td><td class="r num faint">${b.parcels ? money(b.amount / b.parcels, 1) : '—'}</td></tr>`; }).join('') || emptyRow(5, 'No rider payments yet.')}
       </tbody></table></div></div>
     <div class="card"><div class="section-title" style="margin-top:0"><h3>By rider</h3><span class="faint">${riderMonth ? monthLabel(riderMonth) : 'all time'}</span></div>
-      <div class="table-wrap"><table><thead><tr><th>Rider</th><th class="r">Parcels</th><th class="r">Paid</th></tr></thead><tbody>
-      ${Object.entries(byRider).sort((a, b) => sum(b[1], 'amount') - sum(a[1], 'amount')).map(([n, rs]) => `<tr><td>${esc(n)}</td><td class="r num">${sum(rs, 'parcels') || '—'}</td><td class="r num"><b>${money(sum(rs, 'amount'))}</b></td></tr>`).join('') || emptyRow(3)}
+      <div class="table-wrap"><table><thead><tr><th>Rider</th><th class="r">Parcels</th><th class="r">Paid</th><th></th></tr></thead><tbody>
+      ${Object.entries(byRider).sort((a, b) => sum(b[1], 'amount') - sum(a[1], 'amount')).map(([n, rs]) => `<tr><td><b>${esc(n)}</b><div class="faint" style="font-size:12px">${rs.length} payment${rs.length > 1 ? 's' : ''}</div></td><td class="r num">${sum(rs, 'parcels') || '—'}</td><td class="r num"><b>${money(sum(rs, 'amount'))}</b></td><td>${canW ? `<button class="btn sm icon" data-rren="${esc(n)}" title="Change rider name" aria-label="Change rider name">${icon('edit')}</button>` : ''}</td></tr>`).join('') || emptyRow(4)}
       </tbody></table></div></div>
   </div>
   <div class="section-title"><h3>${riderMonth ? monthLabel(riderMonth) : 'All payments'}</h3></div>
@@ -788,8 +896,29 @@ function riders(el) {
   </tbody></table></div>`;
   $$('[data-rm]', el).forEach((r) => r.addEventListener('click', () => { riderMonth = riderMonth === r.dataset.rm ? '' : r.dataset.rm; L.renderView(); }));
   $('#rd-add', el)?.addEventListener('click', () => riderForm());
+  $$('[data-rren]', el).forEach((b) => b.addEventListener('click', () => riderRename(b.dataset.rren)));
   $$('[data-re]', el).forEach((b) => b.addEventListener('click', () => riderForm(D.rider.find((r) => r.id === b.dataset.re))));
   $('#rd-csv', el).addEventListener('click', () => L.downloadCSV('rider-payments', shown.map((r) => ({ Date: r.pay_date, Rider: r.rider_name || '', Parcels: r.parcels ?? '', 'Rate per parcel': r.rate_per_parcel ?? '', Amount: r.amount, 'Paid from': r.account || '', Notes: r.notes || '' }))));
+}
+// rename a rider on every payment of this store (e.g. "Not named" -> "Danish Daraz")
+function riderRename(oldName) {
+  const D = S.data; const unnamed = oldName === 'Not named';
+  const rows = D.rider.filter((r) => (unnamed ? !r.rider_name : r.rider_name === oldName));
+  const names = [...new Set(D.rider.map((x) => x.rider_name).filter(Boolean))];
+  const m = modal({
+    title: 'Change rider name',
+    body: `<div class="form-grid">
+      ${field('Rider name', inp('name', unnamed ? '' : oldName, 'list="rr-names" required autocomplete="off" placeholder="e.g. Danish Daraz"') + `<datalist id="rr-names">${names.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>`, 'span2')}
+      <p class="hint span2">This changes the name on all ${rows.length} payment${rows.length > 1 ? 's' : ''} of “${esc(oldName)}” in this store. Type an existing name to merge them.</p></div>`,
+    onSave: async (f) => {
+      const name = (f.name || '').replace(/\s+/g, ' ').trim();
+      if (!name) { L.toast('Type a name', true); return false; }
+      const { error } = await L.sb.from('rider_payments').update({ rider_name: name }).in('id', rows.map((r) => r.id));
+      if (error) { L.toast(L.friendlyError(error), true); return false; }
+      L.toast(`Rider name set to ${name}`); await L.loadStoreData(); L.renderView();
+    },
+  });
+  void m;
 }
 function riderForm(r = null) {
   const D = S.data; const isNew = !r;
@@ -1273,11 +1402,11 @@ function calculator(el) {
 // =========================================================== SETTINGS
 let setTab = 'store';
 function settingsView(el) {
-  const tabs = [['store', 'Store & fees'], ['categories', 'Categories & commission'], ...(L.isAdmin() ? [['users', 'Users & access'], ['stores', 'All stores']] : [])];
+  const tabs = [['store', 'Store & fees'], ['categories', 'Categories & commission'], ...(L.isAdmin() ? [['users', 'Users & access'], ['stores', 'All stores'], ['sheets', 'Google Sheets']] : [])];
   el.innerHTML = `<div class="toolbar"><div class="seg">${tabs.map(([k, l]) => `<button data-st="${k}" class="${setTab === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><div id="set-body"></div>`;
   $$('[data-st]', el).forEach((b) => b.addEventListener('click', () => { setTab = b.dataset.st; L.renderView(); }));
   const body = $('#set-body');
-  ({ store: storeSettings, categories: categoriesView, users: usersView, stores: storesView }[setTab] || storeSettings)(body);
+  ({ store: storeSettings, categories: categoriesView, users: usersView, stores: storesView, sheets: sheetsView }[setTab] || storeSettings)(body);
 }
 
 function storeSettings(el) {
@@ -1414,7 +1543,7 @@ async function usersView(el) {
       <h3>${esc(p.full_name || p.email)} ${p.active ? `<span class="pill Delivered">active</span>` : `<span class="pill Pending">pending</span>`}</h3>
       <div class="muted" style="font-size:13px;margin:-6px 0 10px">${esc(p.email)}</div>
       <div class="brow"><span>Role</span><b>${esc(p.role)}</b></div>
-      <div class="brow"><span>Finance</span><span>${['admin', 'manager'].includes(p.role) || p.perms?.finance ? 'visible' : 'hidden'}</span></div>
+      <div class="brow"><span>Access</span><span>${!['admin', 'manager'].includes(p.role) && p.perms?.purchases_only ? '<b>Purchases only</b>' : ['admin', 'manager'].includes(p.role) || p.perms?.finance ? 'Finance visible' : 'Finance hidden'}</span></div>
       <div class="brow"><span>Stores</span><span class="wrap" style="text-align:right">${p.role === 'admin' ? 'All stores' : (mem[p.id] || []).map((m) => esc(S.stores.find((s) => s.id === m.store_id)?.name || '?')).join(', ') || 'None'}</span></div>
       ${p.id !== S.profile.id ? `<div class="chip-row" style="margin-top:10px"><button class="btn sm" data-ue="${p.id}">${icon('edit')}Edit access</button><button class="btn sm" data-upw="${p.id}">Set password</button></div>` : '<div class="hint" style="margin-top:8px">This is you.</div>'}
     </div>`).join('')}</div>`;
@@ -1427,6 +1556,7 @@ async function usersView(el) {
         ${field('Password (min 6 characters)', inp('password', genPassword(), 'required autocomplete="off"'))}
         ${field('Role', sel('role', Object.keys(ROLE_HELP).map((r) => [r, r[0].toUpperCase() + r.slice(1)]), 'staff'))}
         <label class="check" style="align-self:end"><input type="checkbox" name="finance"> Can see finance</label>
+        <label class="check span2"><input type="checkbox" name="purchases_only"> <b>Purchases only</b> – sirf Purchases aur Price list dikhay (staff ya viewer ke liye)</label>
         <div class="hint span2" id="rh">${esc(ROLE_HELP.staff)}</div>
         <div class="span2 field" style="font-size:13px;color:var(--muted);font-weight:600">Stores</div>
         ${S.stores.map((s) => `<label class="check"><input type="checkbox" name="store_${s.id}" ${s.id === S.storeId ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}
@@ -1435,6 +1565,10 @@ async function usersView(el) {
       onSave: async (f) => {
         const r = await adminUsers({ action: 'create', email: f.email, password: f.password, full_name: f.full_name, role: f.role, finance: f.finance, stores: S.stores.filter((s) => f['store_' + s.id]).map((s) => s.id) });
         if (!r) return false;
+        if (f.purchases_only) {
+          const { data: np } = await L.sb.from('profiles').select('id,perms').eq('email', f.email.trim().toLowerCase()).maybeSingle();
+          if (np) await L.sb.from('profiles').update({ perms: { ...(np.perms || {}), purchases_only: true, finance: false } }).eq('id', np.id);
+        }
         L.toast(`User created – share the login: ${f.email}`); usersView(el);
       },
     });
@@ -1458,12 +1592,13 @@ async function usersView(el) {
         <div class="hint" id="rh">${esc(ROLE_HELP[p.role])}</div>
         <label class="check"><input type="checkbox" name="active" ${p.active ? 'checked' : ''}> Account active (can sign in and see data)</label>
         <label class="check"><input type="checkbox" name="finance" ${p.perms?.finance ? 'checked' : ''}> Can see finance (settlements, payments, ads, P&amp;L) – staff &amp; viewers</label>
+        <label class="check"><input type="checkbox" name="purchases_only" ${p.perms?.purchases_only ? 'checked' : ''}> <b>Purchases only</b> – sirf Purchases aur Price list (staff &amp; viewers)</label>
         <div class="field" style="font-size:13px;color:var(--muted);font-weight:600">Stores this user can access</div>
         ${S.stores.map((s) => `<label class="check"><input type="checkbox" name="store_${s.id}" ${mine.has(s.id) ? 'checked' : ''}> ${esc(s.name)}</label>`).join('')}
       </div>`,
       extraLeft: `<button type="button" class="btn danger" id="ud">${icon('trash')}Remove user</button>`,
       onSave: async (f) => {
-        const { error } = await L.sb.from('profiles').update({ role: f.role, active: f.active, perms: { ...(p.perms || {}), finance: f.finance } }).eq('id', p.id);
+        const { error } = await L.sb.from('profiles').update({ role: f.role, active: f.active, perms: { ...(p.perms || {}), finance: f.finance && !f.purchases_only, purchases_only: !!f.purchases_only } }).eq('id', p.id);
         if (error) { L.toast(L.friendlyError(error), true); return false; }
         const want = S.stores.filter((s) => f['store_' + s.id]).map((s) => s.id);
         const add = want.filter((id) => !mine.has(id)).map((store_id) => ({ store_id, user_id: p.id }));
@@ -1536,6 +1671,72 @@ function storeForm() {
       L.toast('Store created'); await L.boot();
     },
   });
+}
+
+// ---------- Google Sheets two-way sync (admin) ----------
+async function sha256hex(t) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
+  return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+async function sheetsView(el) {
+  el.innerHTML = '<div class="empty faint">Loading…</div>';
+  const { data: keys, error } = await L.sb.from('sheet_sync_keys').select('*').eq('revoked', false).order('created_at', { ascending: false });
+  if (error) { el.innerHTML = `<div class="empty">${esc(L.friendlyError(error))}</div>`; return; }
+  const steps = [
+    ['Make a sync key', 'Neeche <b>New sync key</b> dabayein aur key copy kar lein. (Key sirf ek dafa dikhti hai.)'],
+    ['Copy the script', '<b>Copy script</b> dabayein.'],
+    ['Open your Google Sheet', 'Menu: <b>Extensions → Apps Script</b>. Code.gs mein jo likha hai sab mita kar script paste karein, phir <b>Save</b>.'],
+    ['Reload the sheet', 'Sheet ko refresh karein. Upar <b>Daraz Ledger</b> menu aa jayega.'],
+    ['Connect', '<b>Daraz Ledger → Connect sync key…</b> → key paste karein. Google pehli dafa permission maangay ga: <b>Allow</b> karein.'],
+    ['Auto-sync', 'Jab poochay, <b>Yes</b> karein. Ab sheet mein jo likhein foran app mein aa jayega, aur app ki entries har 5 minute mein sheet mein.'],
+  ];
+  el.innerHTML = `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(320px,1fr));align-items:start">
+    <div class="card"><h3 style="margin-top:0">Connect a Google Sheet</h3>
+      <p class="hint" style="margin-top:0">App aur sheet dono taraf se sync hote hain: purchases, products &amp; prices, vendors, rider payments, ad spend, vendor payments aur Daraz payments. Sheet mein sirf <b>“App · ”</b> naam wale tabs bantay hain – aap ke baqi tabs ko script haath nahi lagati.</p>
+      <ol style="padding-left:20px;line-height:1.6">${steps.map(([t, d]) => `<li style="margin-bottom:8px"><b>${t}</b><br><span class="muted">${d}</span></li>`).join('')}</ol>
+      <div class="toolbar"><button class="btn primary" id="sk-new">${icon('plus')}New sync key</button><button class="btn" id="sk-copy">${icon('dl')}Copy script</button><a class="btn" href="sheets/Code.gs" download="Code.gs">Download Code.gs</a></div>
+      <p class="hint">Sheet mein: nayi entry neeche khaali row mein likhein · delete ke liye <b>Delete?</b> tick karein · <b>Sync status</b> column mein ✓ saved ya ⚠ ghalti nazar aaye gi.</p></div>
+    <div class="card"><h3 style="margin-top:0">Sync keys</h3>
+      <p class="hint" style="margin-top:0">Har key se ek sheet aap ke account ki taraf se data parh aur likh sakti hai. Agar key kisi aur ke paas chali jaye to <b>Revoke</b> kar dein.</p>
+      ${keys.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Key</th><th>Last used</th><th></th></tr></thead><tbody>
+      ${keys.map((k) => `<tr><td><b>${esc(k.label || 'Sheet')}</b><div class="faint" style="font-size:12px">made ${esc(dateLabel(String(k.created_at).slice(0, 10)))}</div></td><td class="num">dls_…${esc(k.key_hint || '')}</td>
+        <td>${k.last_used_at ? esc(new Date(k.last_used_at).toLocaleString()) + (k.last_sheet ? `<div class="faint" style="font-size:12px">${esc(k.last_sheet)}</div>` : '') : '<span class="faint">never</span>'}</td>
+        <td><button class="btn danger" data-skr="${k.id}">Revoke</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty faint">No keys yet.</div>'}</div></div>`;
+
+  $('#sk-new').addEventListener('click', () => {
+    modal({
+      title: 'New sync key',
+      body: `<div class="form-grid">${field('Name (which sheet?)', inp('label', 'My Google Sheet', 'required'), 'span2')}</div>`,
+      onSave: async (f) => {
+        const bytes = crypto.getRandomValues(new Uint8Array(24));
+        const key = 'dls_' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const { error: e } = await L.sb.from('sheet_sync_keys').insert({ label: f.label || 'Google Sheet', key_hash: await sha256hex(key), key_hint: key.slice(-4) });
+        if (e) { L.toast(L.friendlyError(e), true); return false; }
+        setTimeout(() => {
+          const m2 = modal({
+            title: 'Copy your sync key',
+            body: `<p class="hint" style="margin-top:0">Ye key <b>sirf abhi</b> dikh rahi hai. Copy karke sheet mein <b>Daraz Ledger → Connect sync key…</b> mein paste karein.</p>
+              <input class="input num" id="sk-val" readonly value="${esc(key)}" style="font-size:13px"><div class="toolbar" style="margin-top:10px"><button type="button" class="btn primary" id="sk-cp">Copy key</button></div>`,
+          });
+          $('#sk-cp', m2.root).addEventListener('click', async () => { try { await navigator.clipboard.writeText(key); L.toast('Key copied'); } catch { $('#sk-val', m2.root).select(); } });
+          $('#sk-val', m2.root).select();
+        }, 50);
+        sheetsView(el);
+      },
+    });
+  });
+  $('#sk-copy').addEventListener('click', async () => {
+    try {
+      const t = await (await fetch('sheets/Code.gs', { cache: 'no-store' })).text();
+      await navigator.clipboard.writeText(t);
+      L.toast('Script copied – paste it in Apps Script');
+    } catch { L.toast('Could not copy – use Download Code.gs instead', true); }
+  });
+  $$('[data-skr]', el).forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Revoke this key? The sheet using it will stop syncing.')) return;
+    const { error: e } = await L.sb.from('sheet_sync_keys').update({ revoked: true }).eq('id', b.dataset.skr);
+    if (e) L.toast(L.friendlyError(e), true); else { L.toast('Key revoked'); sheetsView(el); }
+  }));
 }
 
 window.Views = { dashboard, orders, purchases, pricelist: priceList, riders, ads: adSpend, products, vendors, finance, pnl, calculator, settings: settingsView, storeForm, storeEdit };
