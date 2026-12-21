@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '10';
+const APP_VERSION = '11';
 (() => {
 'use strict';
 
@@ -71,10 +71,11 @@ document.documentElement.dataset.theme = S.theme;
 
 const store = () => S.stores.find((s) => s.id === S.storeId) || null;
 const settings = () => ({ ...DEFAULT_SETTINGS, ...(store()?.settings || {}) });
+// Daraz 2026 fee settings per store (all numbers; flags are 0/1)
 const DEFAULT_SETTINGS = {
-  payment_fee_pct: 2.25, wht_cod_pct: 2, wht_online_pct: 1, tax_on_fees_pct: 15,
-  fbm_shipping_fee: 130, fbm_handling_fee: 0, fbd_pick_pack_fee: 60, fbd_storage_fee: 0, fbd_inbound_fee: 0,
-  packaging_cost: 35, other_fee_pct: 0,
+  payment_fee_pct: 2.25, vat_pct: 16, sales_tax_pct: 2, wht_pct: 2,
+  fbm_pickup: 0, weight_g: 500, ship_zone: 3, voucher_max: 0, free_shipping_max: 0,
+  fbd_storage_fee: 0, packaging_cost: 35,
 };
 
 // ---------- permissions (mirror of database rules; the database is the real gatekeeper) ----------
@@ -224,34 +225,73 @@ function addDay(d) { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTC
 const inPeriod = (d) => { if (!d) return false; const [a, b] = periodRange(); return d >= a && d < b; };
 const periodLabel = () => (S.period.key === 'custom' ? `${S.period.from ? dateLabel(S.period.from) : '…'} – ${S.period.to ? dateLabel(S.period.to) : '…'}` : PERIODS.find((x) => x[0] === S.period.key)?.[1] || 'All time');
 
-// ---------- Daraz fee calculator (FBM / FBD) ----------
+// Daraz FBM / FBD profit calculator – 2026 fee rules:
+// commission + 2.25% payment fee + handling (drop-off by price / pickup by weight / FBD pick & pack Rs 60),
+// provincial VAT on Daraz service fees (commission, payment fee, shipping, handling, FSM),
+// 2% sales tax + 2% withholding tax on the selling price, optional Voucher Max and Free Shipping Max.
+// Shipping is paid by the buyer, so only its VAT is a seller cost.
+const DZ = {
+  paymentPct: 2.25, salesTaxPct: 2, whtPct: 2, vmPct: 3, vmCap: 5000, fsmPct: 6, fsmMin: 30, fsmMaxInclVat: 200, fbdPickPack: 60, bulkyKg: 8,
+  vat: { Punjab: 16, Sindh: 15, Balochistan: 15, KPK: 15 },
+  tiers: ['Karachi', 'Lahore', 'Tier 2 city', 'Tier 3 city'],
+  zoneOf: [[1, 2, 3, 4], [2, 1, 3, 4], [3, 3, 4, 5], [3, 3, 4, 5]], // [your city][buyer city]
+  zoneText: { 1: 'Same city (Tier 1)', 2: 'Tier 1 ↔ Tier 1, e.g. Karachi ↔ Lahore', 3: 'Tier 2/3 → Tier 1, or Tier 1 → Tier 2', 4: 'Tier 2/3 → Tier 2, or Tier 1 → Tier 3', 5: 'Tier 2/3 → Tier 3' },
+  d2d: { 1: [145, 210, 245, 275, 335], 2: [170, 280, 360, 415, 515], 3: [195, 310, 450, 545, 695], 4: [220, 345, 475, 565, 720], 5: [300, 380, 520, 590, 765] },
+  cp: { 1: [35, 100, 110, 135, 220], 2: [40, 160, 195, 240, 395], 3: [60, 175, 305, 385, 540], 4: [105, 190, 315, 410, 560], 5: [140, 200, 340, 420, 585] },
+  bulky: [[9, [560, 560, 655, 770, 1050, 1405]], [10, [700, 700, 815, 965, 1315, 1765]], [18, [840, 840, 980, 1165, 1580, 2135]], [25, [1140, 1140, 1350, 1605, 2180, 2965]], [35, [1660, 1660, 1960, 2345, 3200, 4355]], [55, [2065, 2065, 2445, 2920, 4010, 5455]], [90, [3570, 3570, 4230, 5050, 6935, 9445]], [120, [4055, 4575, 5430, 6480, 8910, 12150]], [150, [4055, 5280, 6275, 7490, 10285, 14035]], [180, [4055, 6725, 7985, 9535, 13110, 17885]], [210, [4055, 8080, 9595, 11480, 15765, 21515]], [240, [4055, 9280, 11025, 13175, 18115, 24715]], [270, [4055, 10400, 12355, 14775, 20310, 27710]], [300, [4055, 11560, 13730, 16425, 22580, 30810]], [330, [11570, 12805, 15210, 18185, 25005, 34120]], [360, [11570, 14080, 16725, 20010, 27505, 37540]], [390, [11570, 14680, 17445, 20855, 28685, 39135]], [420, [11570, 16405, 19490, 23305, 32050, 43740]], [Infinity, [11570, 28080, 33380, 39910, 54895, 74925]]],
+};
+function dzShipping(kg, delivery, zone, level) {
+  if (kg >= DZ.bulkyKg) return DZ.bulky.find(([max]) => kg <= max)[1]['ABCDEF'.indexOf(level)] || 0;
+  const i = kg <= 1 ? 0 : kg <= 2 ? 1 : kg <= 3 ? 2 : kg <= 5 ? 3 : 4;
+  return (delivery === 'CP' ? DZ.cp : DZ.d2d)[zone]?.[i] || 0;
+}
+function dzCalc(mode, x, priceOverride) {
+  const price = priceOverride ?? num(x.price); const kg = num(x.grams) / 1000; const vat = x.vatPct != null && x.vatPct !== '' ? num(x.vatPct) : (DZ.vat[x.province] ?? 16);
+  const commission = price * num(x.commission) / 100;
+  const paymentFee = price * num(x.paymentPct) / 100;
+  const shipping = dzShipping(kg, x.delivery, num(x.zone), x.level);
+  let handling, storage = 0, handlingLabel;
+  if (mode === 'FBD') { handling = DZ.fbdPickPack; storage = num(x.storage); handlingLabel = 'Pick & pack fee (FBD)'; }
+  else if (x.handling === 'pickup') { handling = kg < 3 ? 30 : kg < 8 ? 70 : kg < 35 ? 100 : 200; handlingLabel = 'Pickup service fee (by weight)'; }
+  else { handling = price <= 500 ? 10 : price <= 1000 ? 15 : price <= 2000 ? 20 : 60; handlingLabel = 'Item handling fee (drop-off)'; }
+  const vm = x.vm ? Math.min(DZ.vmCap, price * DZ.vmPct / 100) : 0;
+  const fsm = x.fsm ? Math.min(DZ.fsmMaxInclVat / (1 + vat / 100), Math.max(DZ.fsmMin, price * DZ.fsmPct / 100)) : 0;
+  const vatAmt = vat * (commission + paymentFee + shipping + handling + fsm) / 100;
+  const salesTax = price * num(x.salesTaxPct ?? DZ.salesTaxPct) / 100; const wht = price * num(x.whtPct ?? DZ.whtPct) / 100;
+  const penalties = num(x.penalties); const cost = num(x.cost); const extra = num(x.extra);
+  const deductions = commission + paymentFee + handling + storage + vatAmt + salesTax + wht + vm + fsm + penalties;
+  const total = deductions + cost + extra; const profit = price - total;
+  return { mode, price, vat, kg, commission, paymentFee, shipping, handling, handlingLabel, storage, vm, fsm, vatAmt, salesTax, wht, penalties, cost, extra, deductions, payout: price - deductions, total, profit, margin: price ? profit / price : 0, roi: cost ? profit / cost : 0 };
+}
+// lowest price that gives at least this margin (fees step with price, so search instead of a formula)
+function dzPriceFor(mode, x, margin) {
+  const ok = (p) => { const r = dzCalc(mode, x, p); return r.profit >= margin * p; };
+  let hi = Math.max(100, num(x.cost) + num(x.extra) + 500);
+  for (let i = 0; i < 40 && !ok(hi); i++) hi *= 2;
+  if (!ok(hi)) return NaN;
+  let lo = 0;
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (ok(mid)) hi = mid; else lo = mid; }
+  return Math.ceil(hi);
+}
+
+
 /**
- * price: customer price on Daraz; cost: vendor cost per unit.
- * o: { commission (0-1), mode 'FBM'|'FBD', payment 'COD'|'Online', settings, adPerOrder, riderPerParcel }
+ * Store-level profit per unit using the 2026 rules above and this store's fee settings.
+ * price: customer price; cost: vendor cost per unit.
+ * o: { commission (0-1), mode 'FBM'|'FBD', settings, adPerOrder, riderPerParcel, weightKg }
  */
 function darazCalc(price, cost, o) {
   const st = o.settings; price = num(price); cost = num(cost);
-  const commission = price * o.commission;
-  const paymentFee = price * num(st.payment_fee_pct) / 100;
-  const otherFee = price * num(st.other_fee_pct) / 100;
-  const logistics = o.mode === 'FBD'
-    ? num(st.fbd_pick_pack_fee) + num(st.fbd_storage_fee) + num(st.fbd_inbound_fee)
-    : num(st.fbm_shipping_fee) + num(st.fbm_handling_fee);
-  const feesBeforeTax = commission + paymentFee + otherFee + logistics;
-  const taxOnFees = feesBeforeTax * num(st.tax_on_fees_pct) / 100;
-  const whtPct = (o.payment === 'Online' ? num(st.wht_online_pct) : num(st.wht_cod_pct)) / 100;
-  const wht = price * whtPct;
-  const payout = price - feesBeforeTax - taxOnFees - wht;
   const packaging = o.mode === 'FBM' ? num(st.packaging_cost) : 0;
   const rider = o.mode === 'FBM' ? num(o.riderPerParcel) : 0;
   const ad = num(o.adPerOrder);
-  const profit = payout - cost - packaging - rider - ad;
-  // break-even sale price
-  const varRate = (o.commission + num(st.payment_fee_pct) / 100 + num(st.other_fee_pct) / 100) * (1 + num(st.tax_on_fees_pct) / 100) + whtPct;
-  const fixed = logistics * (1 + num(st.tax_on_fees_pct) / 100) + packaging + rider + ad;
-  const breakEven = varRate < 1 ? (cost + fixed) / (1 - varRate) : NaN;
-  return { price, cost, commission, paymentFee, otherFee, logistics, taxOnFees, wht, payout, packaging, rider, ad, profit,
-    margin: price ? profit / price : NaN, roi: cost ? profit / cost : NaN, breakEven, totalDarazDeductions: feesBeforeTax + taxOnFees + wht };
+  const x = { price, cost, extra: packaging + rider + ad, commission: num(o.commission) * 100, paymentPct: num(st.payment_fee_pct), vatPct: num(st.vat_pct),
+    salesTaxPct: num(st.sales_tax_pct), whtPct: num(st.wht_pct), grams: o.weightKg ? num(o.weightKg) * 1000 : num(st.weight_g), handling: num(st.fbm_pickup) ? 'pickup' : 'dropoff',
+    delivery: 'D2D', zone: num(st.ship_zone) || 3, level: 'A', vm: !!num(st.voucher_max), fsm: !!num(st.free_shipping_max), storage: num(st.fbd_storage_fee) };
+  const r = dzCalc(o.mode, x);
+  return { price, cost, commission: r.commission, paymentFee: r.paymentFee, otherFee: r.vm + r.fsm, logistics: r.handling + r.storage, taxOnFees: r.vatAmt, wht: r.salesTax + r.wht,
+    payout: r.payout, packaging, rider, ad, profit: r.profit, margin: price ? r.profit / price : NaN, roi: cost ? r.profit / cost : NaN,
+    breakEven: dzPriceFor(o.mode, x, 0), totalDarazDeductions: r.deductions, detail: r };
 }
 
 // ---------- analytics ----------
@@ -303,8 +343,8 @@ function productEconomics(orders) {
   return D.products.map((p) => {
     const os = lines[p.id] || [];
     const cost = currentCost(p.id);
-    const calcFbm = p.sale_price ? darazCalc(p.sale_price, cost, { commission: commissionOf(p), mode: 'FBM', payment: 'COD', settings: st, riderPerParcel: avgRider }) : null;
-    const calcFbd = p.sale_price ? darazCalc(p.sale_price, cost, { commission: commissionOf(p), mode: 'FBD', payment: 'COD', settings: st }) : null;
+    const calcFbm = p.sale_price ? darazCalc(p.sale_price, cost, { commission: commissionOf(p), mode: 'FBM', payment: 'COD', settings: st, riderPerParcel: avgRider, weightKg: p.weight_kg }) : null;
+    const calcFbd = p.sale_price ? darazCalc(p.sale_price, cost, { commission: commissionOf(p), mode: 'FBD', payment: 'COD', settings: st, weightKg: p.weight_kg }) : null;
     const calcSel = p.fulfilment === 'FBD' ? calcFbd : calcFbm;
     const units = sum(os, 'qty');
     const deliveredUnits = sum(os.filter((o) => o.status === 'Delivered'), 'qty');
@@ -312,7 +352,7 @@ function productEconomics(orders) {
     const spent = sum(os, (o) => num(o.unit_cost) * o.qty);
     const revenue = sum(os, (o) => num(o.sale_price ?? p.sale_price) * o.qty);
     const estProfit = calcSel ? sum(os, (o) => {
-      const c = darazCalc(o.sale_price ?? p.sale_price, o.unit_cost ?? cost, { commission: commissionOf(p), mode: p.fulfilment, payment: 'COD', settings: st, riderPerParcel: avgRider });
+      const c = darazCalc(o.sale_price ?? p.sale_price, o.unit_cost ?? cost, { commission: commissionOf(p), mode: p.fulfilment, payment: 'COD', settings: st, riderPerParcel: avgRider, weightKg: p.weight_kg });
       return c.profit * o.qty;
     }) : null;
     return { p, cat: categoryOf(p), cost, calcFbm, calcFbd, calcSel, units, deliveredUnits, returnedUnits, lines: os.length, spent, revenue, estProfit };
@@ -643,7 +683,7 @@ window.Ledger = {
   sb, S, $, $$, esc, num, nOrNull, money, pct, monthKey, monthLabel, dateLabel, today, sum, groupBy, debounce, icon,
   store, settings, DEFAULT_SETTINGS, isAdmin, canFinance, purchasesOnly, canWrite, canDelete, role, toast, save, remove, friendlyError,
   fetchAll, refresh, loadStoreData, renderView, renderShell, go, periodLabel, inPeriod, monthInPeriod, periodRange,
-  darazCalc, orderStats, monthlyLedger, productEconomics, avgRiderPerParcel, dataAlerts, downloadCSV,
+  darazCalc, DZ, dzCalc, dzShipping, dzPriceFor, orderStats, monthlyLedger, productEconomics, avgRiderPerParcel, dataAlerts, downloadCSV,
   prevPeriodRange, inRange, monthInRange, countUp, growBars, reduceMotion,
   modal, field, inp, sel, makeChart, chartColors, productName, vendorName, categoryOf, commissionOf, currentCost, indexData, boot,
 };
