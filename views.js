@@ -426,7 +426,7 @@ function productDetail(id) {
       <div class="hint">Break-even price ${money(c.breakEven)}</div></div>`).join('')}</div>`;
   } else $('#pd-cmp', m.root).textContent = 'Add a sale price and a vendor price to see the comparison.';
   $('#pd-edit', m.root)?.addEventListener('click', () => { m.close(); productForm(p); });
-  $('#pd-calc', m.root).addEventListener('click', () => { m.close(); calcUI.productId = id; L.go('calculator'); });
+  $('#pd-calc', m.root).addEventListener('click', () => { m.close(); calcUI = { ...calcUI, productId: id, price: '', cost: '' }; L.go('calculator'); });
   $('#pd-price', m.root)?.addEventListener('click', () => { m.close(); priceForm(id); });
   $$('[data-delp]', m.root).forEach((b) => b.addEventListener('click', async () => { if (await L.remove('vendor_prices', b.dataset.delp, 'this price')) { m.close(); await L.loadStoreData(); L.renderView(); } }));
 }
@@ -1321,81 +1321,146 @@ function pnl(el) {
 }
 
 // =========================================================== CALCULATOR
-const calcUI = { productId: '', price: '', cost: '', categoryId: '', payment: 'COD', adPerOrder: '' };
+// Daraz FBM / FBD profit calculator – 2026 fee rules:
+// commission + 2.25% payment fee + handling (drop-off by price / pickup by weight / FBD pick & pack Rs 60),
+// provincial VAT on Daraz service fees (commission, payment fee, shipping, handling, FSM),
+// 2% sales tax + 2% withholding tax on the selling price, optional Voucher Max and Free Shipping Max.
+// Shipping is paid by the buyer, so only its VAT is a seller cost.
+const DZ = {
+  paymentPct: 2.25, salesTaxPct: 2, whtPct: 2, vmPct: 3, vmCap: 5000, fsmPct: 6, fsmMin: 30, fsmMaxInclVat: 200, fbdPickPack: 60, bulkyKg: 8,
+  vat: { Punjab: 16, Sindh: 15, Balochistan: 15, KPK: 15 },
+  tiers: ['Karachi', 'Lahore', 'Tier 2 city', 'Tier 3 city'],
+  zoneOf: [[1, 2, 3, 4], [2, 1, 3, 4], [3, 3, 4, 5], [3, 3, 4, 5]], // [your city][buyer city]
+  zoneText: { 1: 'Same city (Tier 1)', 2: 'Tier 1 ↔ Tier 1, e.g. Karachi ↔ Lahore', 3: 'Tier 2/3 → Tier 1, or Tier 1 → Tier 2', 4: 'Tier 2/3 → Tier 2, or Tier 1 → Tier 3', 5: 'Tier 2/3 → Tier 3' },
+  d2d: { 1: [145, 210, 245, 275, 335], 2: [170, 280, 360, 415, 515], 3: [195, 310, 450, 545, 695], 4: [220, 345, 475, 565, 720], 5: [300, 380, 520, 590, 765] },
+  cp: { 1: [35, 100, 110, 135, 220], 2: [40, 160, 195, 240, 395], 3: [60, 175, 305, 385, 540], 4: [105, 190, 315, 410, 560], 5: [140, 200, 340, 420, 585] },
+  bulky: [[9, [560, 560, 655, 770, 1050, 1405]], [10, [700, 700, 815, 965, 1315, 1765]], [18, [840, 840, 980, 1165, 1580, 2135]], [25, [1140, 1140, 1350, 1605, 2180, 2965]], [35, [1660, 1660, 1960, 2345, 3200, 4355]], [55, [2065, 2065, 2445, 2920, 4010, 5455]], [90, [3570, 3570, 4230, 5050, 6935, 9445]], [120, [4055, 4575, 5430, 6480, 8910, 12150]], [150, [4055, 5280, 6275, 7490, 10285, 14035]], [180, [4055, 6725, 7985, 9535, 13110, 17885]], [210, [4055, 8080, 9595, 11480, 15765, 21515]], [240, [4055, 9280, 11025, 13175, 18115, 24715]], [270, [4055, 10400, 12355, 14775, 20310, 27710]], [300, [4055, 11560, 13730, 16425, 22580, 30810]], [330, [11570, 12805, 15210, 18185, 25005, 34120]], [360, [11570, 14080, 16725, 20010, 27505, 37540]], [390, [11570, 14680, 17445, 20855, 28685, 39135]], [420, [11570, 16405, 19490, 23305, 32050, 43740]], [Infinity, [11570, 28080, 33380, 39910, 54895, 74925]]],
+};
+function dzShipping(kg, delivery, zone, level) {
+  if (kg >= DZ.bulkyKg) return DZ.bulky.find(([max]) => kg <= max)[1]['ABCDEF'.indexOf(level)] || 0;
+  const i = kg <= 1 ? 0 : kg <= 2 ? 1 : kg <= 3 ? 2 : kg <= 5 ? 3 : 4;
+  return (delivery === 'CP' ? DZ.cp : DZ.d2d)[zone]?.[i] || 0;
+}
+function dzCalc(mode, x, priceOverride) {
+  const price = priceOverride ?? num(x.price); const kg = num(x.grams) / 1000; const vat = DZ.vat[x.province] ?? 16;
+  const commission = price * num(x.commission) / 100;
+  const paymentFee = price * num(x.paymentPct) / 100;
+  const shipping = dzShipping(kg, x.delivery, num(x.zone), x.level);
+  let handling, storage = 0, handlingLabel;
+  if (mode === 'FBD') { handling = DZ.fbdPickPack; storage = num(x.storage); handlingLabel = 'Pick & pack fee (FBD)'; }
+  else if (x.handling === 'pickup') { handling = kg < 3 ? 30 : kg < 8 ? 70 : kg < 35 ? 100 : 200; handlingLabel = 'Pickup service fee (by weight)'; }
+  else { handling = price <= 500 ? 10 : price <= 1000 ? 15 : price <= 2000 ? 20 : 60; handlingLabel = 'Item handling fee (drop-off)'; }
+  const vm = x.vm ? Math.min(DZ.vmCap, price * DZ.vmPct / 100) : 0;
+  const fsm = x.fsm ? Math.min(DZ.fsmMaxInclVat / (1 + vat / 100), Math.max(DZ.fsmMin, price * DZ.fsmPct / 100)) : 0;
+  const vatAmt = vat * (commission + paymentFee + shipping + handling + fsm) / 100;
+  const salesTax = price * DZ.salesTaxPct / 100; const wht = price * DZ.whtPct / 100;
+  const penalties = num(x.penalties); const cost = num(x.cost); const extra = num(x.extra);
+  const deductions = commission + paymentFee + handling + storage + vatAmt + salesTax + wht + vm + fsm + penalties;
+  const total = deductions + cost + extra; const profit = price - total;
+  return { mode, price, vat, kg, commission, paymentFee, shipping, handling, handlingLabel, storage, vm, fsm, vatAmt, salesTax, wht, penalties, cost, extra, deductions, payout: price - deductions, total, profit, margin: price ? profit / price : 0, roi: cost ? profit / cost : 0 };
+}
+// lowest price that gives at least this margin (fees step with price, so search instead of a formula)
+function dzPriceFor(mode, x, margin) {
+  const ok = (p) => { const r = dzCalc(mode, x, p); return r.profit >= margin * p; };
+  let hi = Math.max(100, num(x.cost) + num(x.extra) + 500);
+  for (let i = 0; i < 40 && !ok(hi); i++) hi *= 2;
+  if (!ok(hi)) return NaN;
+  let lo = 0;
+  for (let i = 0; i < 60; i++) { const mid = (lo + hi) / 2; if (ok(mid)) hi = mid; else lo = mid; }
+  return Math.ceil(hi);
+}
+
+let calcUI = (() => { try { return JSON.parse(localStorage.getItem('ledger.calc2')) || {}; } catch { return {}; } })();
 function calculator(el) {
-  const D = S.data; const base = L.settings();
-  if (calcUI.productId && D.productById[calcUI.productId]) {
-    const p = D.productById[calcUI.productId];
-    calcUI.price = calcUI.price || p.sale_price || ''; calcUI.cost = calcUI.cost || L.currentCost(p.id) || ''; calcUI.categoryId = calcUI.categoryId || p.category_id || '';
-  }
-  const setting = (k, label, step = '1') => field(label, inp('s_' + k, base[k], `type="number" step="${step}" data-s="${k}"`));
-  el.innerHTML = `<div class="calc">
-    <div class="card"><h3>Inputs</h3><form id="calc-f" class="grid" style="gap:12px">
-      ${field('Product (optional – fills price, cost and category)', sel('productId', [['', '— custom —'], ...D.products.map((p) => [p.id, p.name])], calcUI.productId))}
+  const D = S.data;
+  const c = Object.assign({ productId: '', price: '', cost: '', categoryId: '', commission: 10, paymentPct: DZ.paymentPct, province: 'Punjab', grams: 500, handling: 'dropoff', delivery: 'D2D', from: 0, to: 1, zone: 2, level: 'A', extra: '', penalties: '', storage: '', vm: false, fsm: false }, calcUI);
+  const pp = D.productById[c.productId];
+  if (pp && !c.price) { c.price = pp.sale_price || ''; c.cost = L.currentCost(pp.id) ?? ''; if (pp.category_id) { c.categoryId = pp.category_id; c.commission = num(D.catById[pp.category_id]?.commission_pct); } }
+  const opt = (name, list, v) => sel(name, list, String(v));
+  el.innerHTML = `<div class="hero-head"><div><div class="eyebrow">Daraz fees 2026 · FBM vs FBD</div><h1 style="margin:4px 0 2px">Profit calculator</h1>
+    <p class="faint" style="margin:0">Price daalein – Daraz ki har katoti (commission, payment fee, handling, VAT, sales tax, withholding tax, VM/FSM) FBM aur FBD dono ke liye saath saath.</p></div></div>
+  <div class="calc" style="margin-top:12px">
+    <div class="card"><form id="calc-f" class="grid" style="gap:12px" autocomplete="off">
+      ${field('Product (optional – fills price, cost, category)', opt('productId', [['', '— custom —'], ...D.products.map((p) => [p.id, p.name])], c.productId))}
       <div class="form-grid">
-        ${field('Daraz sale price', inp('price', calcUI.price, 'type="number" step="1" min="0"'))}
-        ${field('Product cost', inp('cost', calcUI.cost, 'type="number" step="0.01" min="0"'))}
+        ${field('Selling price (Rs)', inp('price', c.price, 'type="number" step="1" min="0" inputmode="decimal" placeholder="e.g. 1500"'))}
+        ${field('Purchasing price (Rs)', inp('cost', c.cost, 'type="number" step="0.01" min="0" inputmode="decimal"'))}
       </div>
-      ${field('Category (commission)', sel('categoryId', [['', 'Custom %'], ...S.categories.map((c) => [c.id, `${c.name} · ${num(c.commission_pct)}%`])], calcUI.categoryId))}
       <div class="form-grid">
-        ${field('Commission %', inp('commission', calcUI.categoryId ? num(D.catById[calcUI.categoryId]?.commission_pct) : (calcUI.commission ?? 10), 'type="number" step="0.01"'))}
-        ${field('Customer pays by', sel('payment', [['COD', 'Cash on delivery'], ['Online', 'Online / card']], calcUI.payment))}
-        ${field('Ad cost per order', inp('adPerOrder', calcUI.adPerOrder, 'type="number" step="1" min="0" placeholder="0"'))}
-        ${field('Rider cost per parcel (FBM)', inp('rider', calcUI.rider ?? L.avgRiderPerParcel().toFixed(0), 'type="number" step="1" min="0"'))}
+        ${field('Category', opt('categoryId', [['', 'Custom %'], ...S.categories.map((k) => [k.id, `${k.name} · ${num(k.commission_pct)}%`])], c.categoryId))}
+        ${field('Commission %', `<div style="display:flex;gap:6px">${inp('commission', c.commission, 'type="number" step="0.01" min="0"')}<button type="button" class="btn" id="calc-rc" title="Search the Daraz rate card">Rate card</button></div>`)}
+        ${field('Payment fee %', inp('paymentPct', c.paymentPct, 'type="number" step="0.01" min="0"'))}
+        ${field('Province (VAT on fees)', opt('province', Object.entries(DZ.vat).map(([k, v]) => [k, `${k} (${v}%)`]), c.province))}
       </div>
-      <details><summary class="muted" style="cursor:pointer;font-weight:600">Daraz fees used (${esc(L.store().name)})</summary>
-        <div class="form-grid" style="margin-top:10px">
-          ${setting('payment_fee_pct', 'Payment fee %', '0.01')}${setting('tax_on_fees_pct', 'Tax on fees %', '0.01')}
-          ${setting('wht_cod_pct', 'Income tax withheld – COD %', '0.01')}${setting('wht_online_pct', 'Income tax withheld – online %', '0.01')}
-          ${setting('other_fee_pct', 'Other % (vouchers, programs)', '0.01')}${setting('packaging_cost', 'Packaging per order (FBM)')}
-          ${setting('fbm_shipping_fee', 'FBM shipping fee charged')}${setting('fbm_handling_fee', 'FBM handling fee')}
-          ${setting('fbd_pick_pack_fee', 'FBD pick & pack fee')}${setting('fbd_storage_fee', 'FBD storage per unit')}${setting('fbd_inbound_fee', 'FBD inbound per unit')}
-        </div>
-        <p class="hint">These are starting estimates. Check your exact figures in Daraz Seller Center and save them in Settings → Store fees.</p>
-      </details>
+      <div class="form-grid">
+        ${field('Weight (grams)', inp('grams', c.grams, 'type="number" step="1" min="0" inputmode="numeric"'))}
+        ${field('FBM handling', opt('handling', [['dropoff', 'Drop-off (fee by price)'], ['pickup', 'Pickup (fee by weight)']], c.handling))}
+        ${field('Delivery type', opt('delivery', [['D2D', 'Door-to-door'], ['CP', 'Collection point']], c.delivery))}
+        ${field('Bulky level (8 kg+)', opt('level', 'ABCDEF'.split('').map((l) => [l, 'Level ' + l]), c.level))}
+        ${field('Your city', opt('from', DZ.tiers.map((t, i) => [i, t]), c.from))}
+        ${field('Buyer city', opt('to', DZ.tiers.map((t, i) => [i, t]), c.to))}
+      </div>
+      <div class="hint" id="calc-zone"></div>
+      <div class="form-grid">
+        ${field('Extra charges (packaging, ads, rider)', inp('extra', c.extra, 'type="number" step="1" min="0" placeholder="0"'))}
+        ${field('Penalties', inp('penalties', c.penalties, 'type="number" step="1" min="0" placeholder="0"'))}
+        ${field('FBD storage fee / unit', inp('storage', c.storage, 'type="number" step="1" min="0" placeholder="0"'))}
+        <div></div>
+        <label class="check"><input type="checkbox" name="vm" ${c.vm ? 'checked' : ''}> Voucher Max (3%, max Rs 5,000)</label>
+        <label class="check"><input type="checkbox" name="fsm" ${c.fsm ? 'checked' : ''}> Free Shipping Max (6%, Rs 30–200)</label>
+      </div>
     </form></div>
-    <div id="calc-out"></div></div>`;
+    <div id="calc-out"></div></div>
+    <p class="hint" style="margin-top:12px">Rates: Daraz 2026 fee rules (payment fee 2.25%; drop-off handling Rs 10/15/20/60 by price; pickup Rs 30/70/100/200 by weight; FBD pick &amp; pack Rs 60; VAT 16% Punjab, 15% Sindh/KPK/Balochistan on Daraz fees; 2% sales tax + 2% withholding tax). Shipping is paid by the buyer, so only its VAT is your cost. Always confirm with your Seller Center statement.</p>`;
   const f = $('#calc-f');
-  const run = () => {
-    const st = { ...base }; $$('[data-s]', f).forEach((i) => (st[i.dataset.s] = num(i.value)));
-    const comm = num(f.commission.value) / 100;
-    const o = { commission: comm, payment: f.payment.value, settings: st, adPerOrder: num(f.adPerOrder.value), riderPerParcel: num(f.rider.value) };
-    const price = num(f.price.value); const cost = num(f.cost.value);
-    Object.assign(calcUI, { productId: f.productId.value, price: f.price.value, cost: f.cost.value, categoryId: f.categoryId.value, payment: f.payment.value, adPerOrder: f.adPerOrder.value, rider: f.rider.value, commission: f.commission.value });
-    const a = L.darazCalc(price, cost, { ...o, mode: 'FBM' }); const b = L.darazCalc(price, cost, { ...o, mode: 'FBD' });
-    const better = a.profit === b.profit ? '' : a.profit > b.profit ? 'FBM' : 'FBD';
-    const col = (k, c) => `<div class="card ${better === k ? 'kpi hero' : ''}"><h3>${k === 'FBM' ? 'FBM · Fulfilled by Merchant' : 'FBD · Fulfilled by Daraz'} ${better === k ? '<span class="pill Delivered">better</span>' : ''}</h3>
-      <div class="big-profit num ${c.profit >= 0 ? 'good' : 'bad'}">${money(c.profit, 2)}</div>
-      <div class="muted" style="margin-bottom:10px">profit per unit · margin ${pct(c.margin)} · ROI ${pct(c.roi)}</div>
-      <div class="brow"><span>Sale price</span><span class="num">${money(c.price, 2)}</span></div>
-      <div class="brow"><span>Commission (${pct(comm, 2)})</span><span class="num bad">−${money(c.commission, 2)}</span></div>
-      <div class="brow"><span>Payment fee</span><span class="num bad">−${money(c.paymentFee, 2)}</span></div>
-      ${c.otherFee ? `<div class="brow"><span>Other % fees</span><span class="num bad">−${money(c.otherFee, 2)}</span></div>` : ''}
-      <div class="brow"><span>${k === 'FBM' ? 'Shipping + handling fee' : 'Pick & pack + storage + inbound'}</span><span class="num bad">−${money(c.logistics, 2)}</span></div>
-      <div class="brow"><span>Tax on Daraz fees</span><span class="num bad">−${money(c.taxOnFees, 2)}</span></div>
-      <div class="brow"><span>Income tax withheld</span><span class="num bad">−${money(c.wht, 2)}</span></div>
-      <div class="brow total"><span>Payout from Daraz</span><span class="num">${money(c.payout, 2)}</span></div>
-      <div class="brow"><span>Product cost</span><span class="num bad">−${money(c.cost, 2)}</span></div>
-      ${k === 'FBM' ? `<div class="brow"><span>Packaging</span><span class="num bad">−${money(c.packaging, 2)}</span></div><div class="brow"><span>Rider</span><span class="num bad">−${money(c.rider, 2)}</span></div>` : ''}
-      ${c.ad ? `<div class="brow"><span>Ads</span><span class="num bad">−${money(c.ad, 2)}</span></div>` : ''}
-      <div class="brow total"><span>Net profit</span><span class="num ${c.profit >= 0 ? 'good' : 'bad'}">${money(c.profit, 2)}</span></div>
-      <div class="hint">Break-even sale price: <b>${money(c.breakEven)}</b> · for 20% margin price at ${money(priceFor(0.2, c, comm, st, o, k))}</div></div>`;
-    $('#calc-out').innerHTML = price ? `<div class="breakdown">${col('FBM', a)}${col('FBD', b)}</div><p class="hint">Income tax withheld can be claimed against your yearly tax, but it still leaves your cash today, so it is counted here.</p>` : '<div class="card empty">Enter a sale price to see the FBM and FBD profit side by side.</div>';
+  const read = () => {
+    const x = {}; for (const k of Object.keys(c)) { const i = f.elements[k]; if (i) x[k] = i.type === 'checkbox' ? i.checked : i.value; }
+    x.zone = DZ.zoneOf[num(x.from)][num(x.to)];
+    return x;
   };
-  // price that achieves target margin m (profit/price = m)
-  function priceFor(m, c, comm, st, o, mode) {
-    const r0 = L.darazCalc(1, 0, { ...o, mode }); // fees for price 1 with cost 0 isolate rates
-    const varRate = (comm + num(st.payment_fee_pct) / 100 + num(st.other_fee_pct) / 100) * (1 + num(st.tax_on_fees_pct) / 100) + (o.payment === 'Online' ? num(st.wht_online_pct) : num(st.wht_cod_pct)) / 100;
-    const fixed = c.logistics * (1 + num(st.tax_on_fees_pct) / 100) + c.packaging + c.rider + c.ad; void r0;
-    return varRate + m < 1 ? (c.cost + fixed) / (1 - varRate - m) : NaN;
-  }
+  const row = (label, v, cls = 'bad', sign = '−') => `<div class="brow"><span>${label}</span><span class="num ${cls}">${sign}${money(v, 2)}</span></div>`;
+  const run = () => {
+    const x = read(); calcUI = x; localStorage.setItem('ledger.calc2', JSON.stringify(x));
+    const kg = num(x.grams) / 1000;
+    $('#calc-zone').innerHTML = `Zone <b>${x.zone}</b> – ${esc(DZ.zoneText[x.zone])}${kg >= DZ.bulkyKg ? ` · <b>bulky</b> (8 kg+), level ${esc(x.level)}` : ''} · shipping on rate card <b>${money(dzShipping(kg, x.delivery, x.zone, x.level))}</b> (paid by buyer)`;
+    if (!num(x.price)) { $('#calc-out').innerHTML = '<div class="card empty">Selling price daalein – FBM aur FBD ka profit saath saath dikhay ga.</div>'; return; }
+    const a = dzCalc('FBM', x), b = dzCalc('FBD', x);
+    const better = Math.abs(a.profit - b.profit) < 0.005 ? '' : a.profit > b.profit ? 'FBM' : 'FBD';
+    const col = (r) => {
+      const be = dzPriceFor(r.mode, x, 0), p20 = dzPriceFor(r.mode, x, 0.2);
+      return `<div class="card ${better === r.mode ? 'kpi hero' : ''}"><h3>${r.mode === 'FBM' ? 'FBM · Fulfilled by Merchant' : 'FBD · Fulfilled by Daraz'} ${better === r.mode ? '<span class="pill Delivered">more profit</span>' : ''}</h3>
+      <div class="big-profit num ${r.profit >= 0 ? 'good' : 'bad'}">${money(r.profit, 2)}</div>
+      <div class="muted" style="margin-bottom:10px">profit per unit · margin <b>${pct(r.margin)}</b> · ROI <b>${r.cost ? pct(r.roi) : '—'}</b></div>
+      <div class="brow"><span>Selling price</span><span class="num">${money(r.price, 2)}</span></div>
+      ${row(`Daraz commission (${num(x.commission)}%)`, r.commission)}
+      ${row(`Payment fee (${num(x.paymentPct)}%)`, r.paymentFee)}
+      ${row(esc(r.handlingLabel), r.handling)}
+      ${row(`VAT ${r.vat}% on Daraz fees`, r.vatAmt)}
+      ${row('Sales tax (2%)', r.salesTax)}
+      ${row('Withholding tax (2%)', r.wht)}
+      ${r.fsm ? row('Free Shipping Max', r.fsm) : ''}${r.vm ? row('Voucher Max', r.vm) : ''}
+      ${r.penalties ? row('Penalties', r.penalties) : ''}${r.storage ? row('Storage fee', r.storage) : ''}
+      <div class="brow faint"><span>Shipping ${money(r.shipping)} – paid by buyer</span><span class="num">only VAT counted</span></div>
+      <div class="brow total"><span>Daraz deducts</span><span class="num bad">−${money(r.deductions, 2)}</span></div>
+      <div class="brow total"><span>Payout from Daraz</span><span class="num">${money(r.payout, 2)}</span></div>
+      ${row('Purchasing price', r.cost)}${r.extra ? row('Extra charges', r.extra) : ''}
+      <div class="brow total"><span>Net profit</span><span class="num ${r.profit >= 0 ? 'good' : 'bad'}">${money(r.profit, 2)}</span></div>
+      <div class="hint">Break-even price <b>${isNaN(be) ? '—' : money(be)}</b> · for 20% margin sell at <b>${isNaN(p20) ? '—' : money(p20)}</b></div></div>`;
+    };
+    $('#calc-out').innerHTML = `<div class="breakdown">${col(a)}${col(b)}</div>`;
+  };
   f.productId.addEventListener('change', () => {
     const p = D.productById[f.productId.value];
-    if (p) { f.price.value = p.sale_price || ''; f.cost.value = L.currentCost(p.id) ?? ''; f.categoryId.value = p.category_id || ''; f.commission.value = num(D.catById[p.category_id]?.commission_pct ?? f.commission.value); }
+    if (p) {
+      f.price.value = p.sale_price || ''; f.cost.value = L.currentCost(p.id) ?? '';
+      f.categoryId.value = p.category_id || ''; if (p.category_id) f.commission.value = num(D.catById[p.category_id]?.commission_pct);
+    }
     run();
   });
   f.categoryId.addEventListener('change', () => { if (f.categoryId.value) f.commission.value = num(D.catById[f.categoryId.value]?.commission_pct); run(); });
-  f.addEventListener('input', run);
+  f.commission.addEventListener('input', () => { f.categoryId.value = ''; });
+  $('#calc-rc').addEventListener('click', () => rateCardPicker((r) => { f.commission.value = r[3]; f.categoryId.value = ''; run(); }));
+  f.addEventListener('input', run); f.addEventListener('change', run);
   run();
 }
 

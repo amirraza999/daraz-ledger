@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '9';
+const APP_VERSION = '10';
 (() => {
 'use strict';
 
