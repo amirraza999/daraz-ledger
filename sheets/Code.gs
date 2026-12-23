@@ -49,6 +49,7 @@ function onOpen() {
     .addItem('Turn on auto-sync', 'turnOnAutoSync')
     .addItem('Turn off auto-sync', 'turnOffAutoSync')
     .addToUi();
+  Logger.log('onOpen only adds the "Daraz Ledger" menu – it does not connect. To connect: pick "setup" in the list next to ▶ Run, then press Run.');
 }
 
 function connectKey() {
