@@ -115,7 +115,7 @@ Deno.serve(async (req) => {
   // ---- who is calling ----
   const key = (req.headers.get('x-sync-key') || '').trim();
   if (!key) return json({ error: 'Missing sync key' }, 401);
-  const { data: k } = await sb.from('sheet_sync_keys').select('id,user_id,revoked').eq('key_hash', await sha256(key)).maybeSingle();
+  const { data: k } = await sb.from('sheet_sync_keys').select('id,user_id,revoked,vendor_id').eq('key_hash', await sha256(key)).maybeSingle();
   if (!k || k.revoked) return json({ error: 'This sync key is not valid. Make a new one in the app: Settings → Google Sheets.' }, 401);
   const { data: me } = await sb.from('profiles').select('role,active').eq('id', k.user_id).maybeSingle();
   if (!me || !me.active || me.role !== 'admin') return json({ error: 'The account that made this key is no longer an active admin.' }, 403);
@@ -124,15 +124,25 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json({ error: 'Invalid JSON' }, 400); }
   await sb.from('sheet_sync_keys').update({ last_used_at: new Date().toISOString(), last_sheet: body.sheet ? String(body.sheet).slice(0, 200) : null }).eq('id', k.id);
 
+  // A key can be limited to one vendor: then the sheet only sees and edits that vendor's purchases and payments.
+  let scope: { id: string; name: string; store_id: string } | null = null;
+  if (k.vendor_id) {
+    const { data: sv } = await sb.from('vendors').select('id,name,store_id').eq('id', k.vendor_id).maybeSingle();
+    if (!sv) return json({ error: 'The vendor this key was made for no longer exists. Make a new key.' }, 403);
+    scope = sv;
+  }
+  const ACTIVE: Tab[] = scope
+    ? TABS.filter((t) => t.key === 'purchases' || t.key === 'vpay').map((t) => ({ ...t, cols: t.cols.map((c) => (c.t === 'store' || c.t === 'vendor' ? { ...c, ro: true } : c)) }))
+    : TABS;
   const action = String(body.action || '');
-  const schema = TABS.map(({ key, title, cols }) => ({ key, title, cols: cols.map(({ h, t, ro, req, opts }) => ({ h, t, ro: !!ro, req: !!req, opts })) }));
+  const schema = ACTIVE.map(({ key, title, cols }) => ({ key, title, cols: cols.map(({ h, t, ro, req, opts }) => ({ h, t, ro: !!ro, req: !!req, opts })) }));
   if (action === 'ping') return json({ ok: true });
   if (action === 'schema') return json({ ok: true, tabs: schema });
 
   // ---- reference data ----
   const { data: storesData, error: se } = await sb.from('stores').select('id,name').order('name');
   if (se) return json({ error: se.message }, 500);
-  const stores = storesData || [];
+  const stores = (storesData || []).filter((s) => !scope || s.id === scope.store_id);
   const storeIds = stores.map((s) => s.id);
   if (!storeIds.length) return json({ error: 'No stores yet' }, 400);
   const storeName = Object.fromEntries(stores.map((s) => [s.id, s.name]));
@@ -149,8 +159,9 @@ Deno.serve(async (req) => {
 
   if (action === 'pull') {
     const tabs: Record<string, unknown[][]> = {};
-    for (const tab of TABS) {
-      const rows = tab.key === 'products' ? products : await fetchAll(sb, tab.table, storeIds);
+    for (const tab of ACTIVE) {
+      let rows = tab.key === 'products' ? products : await fetchAll(sb, tab.table, storeIds);
+      if (scope) rows = rows.filter((r: any) => r.vendor_id === scope!.id);
       rows.sort((a: any, b: any) => String(storeName[a.store_id]).localeCompare(String(storeName[b.store_id]))
         || String(a[tab.sort] ?? '').localeCompare(String(b[tab.sort] ?? '')) || String(a.created_at).localeCompare(String(b.created_at)));
       tabs[tab.key] = rows.map((r: any) => tab.cols.map((c) => {
@@ -173,11 +184,11 @@ Deno.serve(async (req) => {
       }));
     }
     return json({ ok: true, tabs: schema, data: tabs,
-      lists: { store: stores.map((s) => s.name), product: [...new Set(products.map((p) => String(p.name)))].sort(), vendor: [...new Set(vendors.map((v) => String(v.name)))].sort(), category: (cats || []).map((c) => c.name) } });
+      lists: { store: stores.map((s) => s.name), product: [...new Set(products.map((p) => String(p.name)))].sort(), vendor: scope ? [scope.name] : [...new Set(vendors.map((v) => String(v.name)))].sort(), category: (cats || []).map((c) => c.name) } });
   }
 
   if (action === 'push') {
-    const tab = TABS.find((t) => t.key === body.tab);
+    const tab = ACTIVE.find((t) => t.key === body.tab);
     if (!tab) return json({ error: 'Unknown tab' }, 400);
     const rows: { i: number; v: Record<string, unknown>; del?: boolean }[] = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
     const results: { i: number; ok: boolean; id?: string; error?: string; deleted?: boolean }[] = [];
@@ -216,7 +227,7 @@ Deno.serve(async (req) => {
         let existing: any = null;
         if (id) {
           const { data } = await sb.from(tab.table).select('*').eq('id', id).maybeSingle();
-          if (!data || !storeIds.includes(data.store_id)) throw new Error('This row is no longer in the app (deleted?). Clear the ID to add it again.');
+          if (!data || !storeIds.includes(data.store_id) || (scope && data.vendor_id !== scope.id)) throw new Error('This row is no longer in the app (deleted?). Clear the ID to add it again.');
           existing = data;
         }
         if (row.del) {
@@ -225,7 +236,7 @@ Deno.serve(async (req) => {
           if (error) throw new Error(error.message);
           results.push({ i: row.i, ok: true, deleted: true }); continue;
         }
-        const storeId = findStore(row.v?.Store, existing?.store_id);
+        const storeId = scope ? scope.store_id : findStore(row.v?.Store, existing?.store_id);
         const rec: Record<string, unknown> = { store_id: storeId };
         let cost: number | null | undefined, costVendor: string | null = null;
         for (const c of tab.cols) {
@@ -253,6 +264,7 @@ Deno.serve(async (req) => {
           if (c.f === 'active') val = val !== 'No';
           rec[field] = val;
         }
+        if (scope) rec.vendor_id = scope.id;
         // defaults for new rows
         if (tab.key === 'purchases') {
           if ((rec.qty as number) <= 0) throw new Error('Qty must be at least 1');

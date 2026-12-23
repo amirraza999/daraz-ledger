@@ -3,6 +3,7 @@
  *
  * Paste this whole file into your Google Sheet: Extensions → Apps Script → Code.gs → Save.
  * Quickest: if you copied it with "Copy script with key", just press ▶ Run (function "setup") and Allow.
+ * A key made for one vendor (e.g. HUK) only brings that vendor's purchases and payments into the sheet.
  * Otherwise reload the sheet and use the new "Daraz Ledger" menu:
  *   1. Connect sync key   (make the key in the app: Settings → Google Sheets)
  *   2. Turn on auto-sync  (sends your edits right away and refreshes every 5 minutes)

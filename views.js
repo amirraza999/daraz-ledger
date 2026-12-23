@@ -1699,7 +1699,14 @@ async function sha256hex(t) {
 }
 async function sheetsView(el) {
   el.innerHTML = '<div class="empty faint">Loading…</div>';
-  const { data: keys, error } = await L.sb.from('sheet_sync_keys').select('*').eq('revoked', false).order('created_at', { ascending: false });
+  const [{ data: keys, error }, { data: vlist }, { data: slist }] = await Promise.all([
+    L.sb.from('sheet_sync_keys').select('*').eq('revoked', false).order('created_at', { ascending: false }),
+    L.sb.from('vendors').select('id,name,store_id').order('name'),
+    L.sb.from('stores').select('id,name'),
+  ]);
+  const stName = Object.fromEntries((slist || []).map((s) => [s.id, s.name]));
+  const vendLabel = (v) => `${v.name}${(slist || []).length > 1 ? ' – ' + (stName[v.store_id] || '') : ''}`;
+  const vendById = Object.fromEntries((vlist || []).map((v) => [v.id, v]));
   if (error) { el.innerHTML = `<div class="empty">${esc(L.friendlyError(error))}</div>`; return; }
   const steps = [
     ['Make a sync key', 'Neeche <b>New sync key</b> dabayein aur key copy kar lein. (Key sirf ek dafa dikhti hai.)'],
@@ -1718,18 +1725,20 @@ async function sheetsView(el) {
     <div class="card"><h3 style="margin-top:0">Sync keys</h3>
       <p class="hint" style="margin-top:0">Har key se ek sheet aap ke account ki taraf se data parh aur likh sakti hai. Agar key kisi aur ke paas chali jaye to <b>Revoke</b> kar dein.</p>
       ${keys.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Key</th><th>Last used</th><th></th></tr></thead><tbody>
-      ${keys.map((k) => `<tr><td><b>${esc(k.label || 'Sheet')}</b><div class="faint" style="font-size:12px">made ${esc(dateLabel(String(k.created_at).slice(0, 10)))}</div></td><td class="num">dls_…${esc(k.key_hint || '')}</td>
+      ${keys.map((k) => `<tr><td><b>${esc(k.label || 'Sheet')}</b>${k.vendor_id ? `<div><span class="paytag sm">Sirf ${esc(vendById[k.vendor_id]?.name || 'one vendor')}</span></div>` : ''}<div class="faint" style="font-size:12px">made ${esc(dateLabel(String(k.created_at).slice(0, 10)))}</div></td><td class="num">dls_…${esc(k.key_hint || '')}</td>
         <td>${k.last_used_at ? esc(new Date(k.last_used_at).toLocaleString()) + (k.last_sheet ? `<div class="faint" style="font-size:12px">${esc(k.last_sheet)}</div>` : '') : '<span class="faint">never</span>'}</td>
         <td><button class="btn danger" data-skr="${k.id}">Revoke</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty faint">No keys yet.</div>'}</div></div>`;
 
   $('#sk-new').addEventListener('click', () => {
     modal({
       title: 'New sync key',
-      body: `<div class="form-grid">${field('Name (which sheet?)', inp('label', 'My Google Sheet', 'required'), 'span2')}</div>`,
+      body: `<div class="form-grid">${field('Name (which sheet?)', inp('label', 'My Google Sheet', 'required'), 'span2')}
+        ${field('Sheet mein kya aaye?', sel('vendor_id', [['', 'Sab kuch (all purchases, products, payments…)'], ...(vlist || []).map((v) => [v.id, 'Sirf ' + vendLabel(v) + ' ki purchases aur payments'])], ''), 'span2')}</div>
+        <p class="hint" style="margin:8px 0 0">Vendor chunein to sheet mein sirf 2 tabs bantay hain: <b>App · Purchases</b> aur <b>App · Vendor payments</b>, sirf usi vendor ke. Sheet se nayi entry bhi khud usi vendor ki banay gi.</p>`,
       onSave: async (f) => {
         const bytes = crypto.getRandomValues(new Uint8Array(24));
         const key = 'dls_' + [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
-        const { error: e } = await L.sb.from('sheet_sync_keys').insert({ label: f.label || 'Google Sheet', key_hash: await sha256hex(key), key_hint: key.slice(-4) });
+        const { error: e } = await L.sb.from('sheet_sync_keys').insert({ label: f.label || 'Google Sheet', vendor_id: f.vendor_id || null, key_hash: await sha256hex(key), key_hint: key.slice(-4) });
         if (e) { L.toast(L.friendlyError(e), true); return false; }
         setTimeout(() => {
           const m2 = modal({
