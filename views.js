@@ -1734,8 +1734,21 @@ async function sheetsView(el) {
         setTimeout(() => {
           const m2 = modal({
             title: 'Copy your sync key',
-            body: `<p class="hint" style="margin-top:0">Ye key <b>sirf abhi</b> dikh rahi hai. Copy karke sheet mein <b>Daraz Ledger → Connect sync key…</b> mein paste karein.</p>
-              <input class="input num" id="sk-val" readonly value="${esc(key)}" style="font-size:13px"><div class="toolbar" style="margin-top:10px"><button type="button" class="btn primary" id="sk-cp">Copy key</button></div>`,
+            body: `<p class="hint" style="margin-top:0">Ye key <b>sirf abhi</b> dikh rahi hai – is window ko band karne se pehle script copy kar lein.</p>
+              <div class="card" style="margin:0 0 12px;padding:12px 14px;background:var(--bg-2)"><b>Sab se aasaan tareeqa</b>
+                <ol style="margin:6px 0 0;padding-left:20px;line-height:1.6"><li><b>Copy script with key</b> dabayein (key script mein khud lag jati hai).</li><li>Sheet → <b>Extensions → Apps Script</b> → sab mita kar paste → <b>Save</b>.</li><li>Upar <b>setup</b> chuna hoga → <b>▶ Run</b> → <b>Review permissions</b> → account → <b>Advanced → Go to … (unsafe) → Allow</b>.</li></ol>
+                <p class="hint" style="margin:6px 0 0">Bas. "App · " tabs ban jayenge aur auto-sync on ho jayega.</p></div>
+              <div class="toolbar" style="margin-bottom:10px"><button type="button" class="btn primary" id="sk-cps">${icon('dl')}Copy script with key</button></div>
+              <p class="hint" style="margin:0 0 6px">Ya sirf key copy karke menu se connect karein:</p>
+              <input class="input num" id="sk-val" readonly value="${esc(key)}" style="font-size:13px"><div class="toolbar" style="margin-top:10px"><button type="button" class="btn" id="sk-cp">Copy key</button></div>`,
+          });
+          $('#sk-cps', m2.root).addEventListener('click', async () => {
+            try {
+              const t = await (await fetch('sheets/Code.gs', { cache: 'no-store' })).text();
+              if (!t.includes("var PRESET_KEY = '';")) throw new Error('old script');
+              await navigator.clipboard.writeText(t.replace("var PRESET_KEY = '';", `var PRESET_KEY = '${key}';`));
+              L.toast('Script copied with your key – paste it in Apps Script, then ▶ Run setup');
+            } catch { L.toast('Could not copy – use Copy key instead', true); }
           });
           $('#sk-cp', m2.root).addEventListener('click', async () => { try { await navigator.clipboard.writeText(key); L.toast('Key copied'); } catch { $('#sk-val', m2.root).select(); } });
           $('#sk-val', m2.root).select();

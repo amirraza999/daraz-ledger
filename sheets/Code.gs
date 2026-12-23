@@ -2,13 +2,34 @@
  * Daraz Ledger ⇄ Google Sheets two-way sync.
  *
  * Paste this whole file into your Google Sheet: Extensions → Apps Script → Code.gs → Save.
- * Then reload the sheet and use the new "Daraz Ledger" menu:
+ * Quickest: if you copied it with "Copy script with key", just press ▶ Run (function "setup") and Allow.
+ * Otherwise reload the sheet and use the new "Daraz Ledger" menu:
  *   1. Connect sync key   (make the key in the app: Settings → Google Sheets)
  *   2. Turn on auto-sync  (sends your edits right away and refreshes every 5 minutes)
  *
  * The script only creates and changes tabs whose names start with "App · ".
  * Your other tabs are never read or touched.
  */
+
+// Filled in by the app's "Copy script with key" button. Leave empty to connect from the menu instead.
+var PRESET_KEY = '';
+
+/**
+ * ONE-CLICK SETUP: with this function selected at the top of the editor, press ▶ Run, then Allow.
+ * It saves the key, fills the "App · " tabs and turns on auto-sync.
+ */
+function setup() {
+  var key = String(PRESET_KEY || '').trim();
+  var props = PropertiesService.getDocumentProperties();
+  if (!key) key = props.getProperty('LEDGER_KEY') || '';
+  if (!/^dls_/.test(key)) throw new Error('No sync key in this script. In the app use Settings → Google Sheets → New sync key → "Copy script with key", or use the Daraz Ledger menu → Connect sync key.');
+  props.setProperty('LEDGER_KEY', key);
+  var ping = call_({ action: 'ping' });
+  if (!ping.ok) throw new Error('The key did not work: ' + ping.error);
+  var msg = syncAll();
+  turnOnAutoSync();
+  Logger.log('Connected ✓ ' + msg + ' Auto-sync is on. Go back to your sheet tab.');
+}
 
 var LEDGER_URL = 'https://kzzlsskhrcensszfdwwp.supabase.co/functions/v1/sheet-sync';
 var PREFIX = 'App · ';
