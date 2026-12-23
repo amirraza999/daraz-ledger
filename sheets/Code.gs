@@ -41,7 +41,9 @@ var BLANK_ROWS = 200; // empty rows below the data, ready for new entries
 
 // ---------------------------------------------------------------- menu
 
-function onOpen() {
+function onOpen(e) {
+  // Pressed ▶ Run with "onOpen" picked in the editor (no event object): connect, same as setup.
+  if (!e) { setup(); return; }
   SpreadsheetApp.getUi().createMenu('Daraz Ledger')
     .addItem('Sync now', 'syncNow')
     .addSeparator()
@@ -49,7 +51,6 @@ function onOpen() {
     .addItem('Turn on auto-sync', 'turnOnAutoSync')
     .addItem('Turn off auto-sync', 'turnOffAutoSync')
     .addToUi();
-  Logger.log('onOpen only adds the "Daraz Ledger" menu – it does not connect. To connect: pick "setup" in the list next to ▶ Run, then press Run.');
 }
 
 function connectKey() {
