@@ -1,5 +1,5 @@
 /* Daraz Ledger – core: data access, formulas, layout. Screens live in views.js */
-const APP_VERSION = '13';
+const APP_VERSION = '14';
 (() => {
 'use strict';
 
@@ -433,7 +433,7 @@ function modal({ title, body, onSave, saveText = 'Save', extraLeft = '', wide = 
     try { const ok = await onSave(formData(form), form); if (ok !== false) close(); } finally { btn.disabled = false; }
   };
   if (onSave) { $('[data-save]', root).addEventListener('click', doSave); form.addEventListener('submit', (e) => { e.preventDefault(); doSave(); }); }
-  setTimeout(() => $('input,select,textarea', form)?.focus(), 30);
+  if (matchMedia('(pointer: fine)').matches) setTimeout(() => $('input,select,textarea', form)?.focus(), 30); // no surprise keyboard on phones
   return { root, form, close };
 }
 function formData(form) {
@@ -480,6 +480,16 @@ const NAV = [
   ['calculator', 'FBM / FBD Calculator', 'calc'],
   ['settings', 'Settings', 'gear'],
 ];
+const NAV_GROUP = { dashboard: 'Overview', orders: 'Stock & buying', riders: 'Money', calculator: 'Tools' };
+const PAGE_INFO = {
+  orders: ['Every line you bought – status, cost and vendor payment', 'Orders'],
+  products: ['What each product costs, what Daraz takes and what you keep', 'Products'],
+  vendors: ['Suppliers, their price lists and what you owe them', 'Vendors'],
+  finance: ['Money in from Daraz and money out to vendors, riders and ads', 'Finance'],
+  pnl: ['Cash profit month by month – what came in vs what went out', 'Profit & Loss'],
+  settings: ['Store details, Daraz fees, users and Google Sheets sync', 'Settings'],
+};
+const initials = (n) => String(n || '?').trim().split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('') || '?';
 const FULL_MOBILE_NAV = [['dashboard', 'Home', 'dash'], ['orders', 'Orders', 'orders'], ['purchases', 'Purchases', 'cart'], ['products', 'Products', 'box'], ['more', 'More', 'more']];
 const PO_MOBILE_NAV = [['purchases', 'Purchases', 'cart'], ['pricelist', 'Prices', 'tag'], ['more', 'More', 'more']];
 let MOBILE_NAV = FULL_MOBILE_NAV;
@@ -493,10 +503,9 @@ function renderShell() {
   $('#app').innerHTML = `<div class="shell">
     <aside class="side">
       <div class="brand"><div class="logo">D</div><div>Daraz Ledger<div class="faint" style="font-size:12px;font-weight:600">${esc(st?.name || 'No store')}</div></div></div>
-      <nav>${navItems.map(([k, l, i]) => `<button class="nav-item ${S.view === k ? 'on' : ''}" data-go="${k}">${icon(i)}${esc(l)}</button>`).join('')}</nav>
+      <nav>${navItems.map(([k, l, i]) => `${NAV_GROUP[k] && !purchasesOnly() ? `<div class="nav-group">${NAV_GROUP[k]}</div>` : ''}<button class="nav-item ${S.view === k ? 'on' : ''}" data-go="${k}">${icon(i)}<span>${esc(l)}</span></button>`).join('')}</nav>
       <div class="side-foot">
-        <div style="font-weight:700;color:var(--text)">${esc(S.profile.full_name || S.profile.email)}</div>
-        <div>${esc(S.profile.role)}${canFinance() ? '' : ' · no finance access'}</div>
+        <div class="me"><div class="avatar">${esc(initials(S.profile.full_name || S.profile.email))}</div><div class="me-t"><b>${esc(S.profile.full_name || S.profile.email)}</b><span>${esc(S.profile.role)}${canFinance() ? '' : ' · no finance access'}</span></div></div>
         <div class="chip-row" style="margin-top:10px">
           <button class="btn sm" id="theme-btn" type="button">${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light' : 'Dark'}</button>
           <button class="btn sm" id="logout-btn" type="button">${icon('out')}Sign out</button>
@@ -506,20 +515,24 @@ function renderShell() {
     </aside>
     <main class="main">
       <div class="topbar">
-        <h2 id="view-title"></h2>
+        <div class="m-logo show-m" aria-hidden="true">D</div>
+        <h2 class="crumb"><span id="view-title"></span></h2>
         <div class="store-box"><select class="input store-pick" id="store-pick" aria-label="Store">${S.stores.map((s) => `<option value="${s.id}" ${s.id === S.storeId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}${isAdmin() ? '<option value="__new">+ Add store…</option>' : ''}</select>${S.storeId && (isAdmin() || role() === 'manager') ? `<button class="btn icon" id="store-edit" type="button" title="Edit store name &amp; details" aria-label="Edit store">${icon('edit')}</button>` : ''}</div>
-        <div class="seg hide-m" id="period-seg">${PERIODS.map(([k, l]) => `<button data-period="${k}" class="${S.period.key === k ? 'on' : ''}">${l}</button>`).join('')}</div>
-        <select class="input" id="period-pick" style="width:auto;display:none" aria-label="Period">${PERIODS.map(([k, l]) => `<option value="${k}" ${S.period.key === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
+        <div class="seg period-seg" id="period-seg">${PERIODS.map(([k, l]) => `<button data-period="${k}" class="${S.period.key === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <select class="input hidden" id="period-pick" aria-label="Period">${PERIODS.map(([k, l]) => `<option value="${k}" ${S.period.key === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <span id="custom-range" class="${S.period.key === 'custom' ? '' : 'hidden'}" style="display:inline-flex;gap:6px">
           <input type="date" class="input" style="width:auto" id="p-from" value="${esc(S.period.from || '')}"><input type="date" class="input" style="width:auto" id="p-to" value="${esc(S.period.to || '')}">
         </span>
         <button class="btn icon show-m" id="theme-btn-m" type="button" title="Switch theme" aria-label="Switch theme">${icon(S.theme === 'dark' ? 'sun' : 'moon')}</button>
       </div>
+      <div class="page-head" id="page-head"></div>
       <div class="content" id="view"></div>
     </main>
-    <nav class="bottom-nav">${MOBILE_NAV.map(([k, l, i]) => `<button data-go="${k}" class="${S.view === k || (k === 'more' && !MOBILE_NAV.some((m) => m[0] === S.view)) ? 'on' : ''}">${icon(i)}${l}</button>`).join('')}</nav>
+    <nav class="bottom-nav">${MOBILE_NAV.map(([k, l, i]) => `<button data-go="${k}" class="${S.view === k || (k === 'more' && !MOBILE_NAV.some((m) => m[0] === S.view)) ? 'on' : ''}"><span class="bn-ic">${icon(i)}</span>${l}</button>`).join('')}</nav>
   </div>`;
-  if (matchMedia('(max-width: 900px)').matches) { $('#period-pick').style.display = ''; }
+  const seg = $('#period-seg'); const on = $('#period-seg .on');
+  if (seg && on) seg.scrollLeft = on.offsetLeft - (seg.clientWidth - on.clientWidth) / 2;
+  if (!window.__scrollHook) { window.__scrollHook = true; const f = () => document.body.classList.toggle('scrolled', window.scrollY > 90); addEventListener('scroll', f, { passive: true }); f(); }
   $$('[data-go]').forEach((b) => b.addEventListener('click', () => (b.dataset.go === 'more' ? openMoreMenu() : go(b.dataset.go))));
   $('#theme-btn').addEventListener('click', toggleTheme);
   $('#theme-btn-m').addEventListener('click', toggleTheme);
@@ -541,10 +554,9 @@ function openMoreMenu() {
   const items = NAV.filter((n) => navAllowed(n) && !MOBILE_NAV.some((m) => m[0] === n[0]));
   const m = modal({
     title: 'More',
-    body: `<div class="bars">${items.map(([k, l, i]) => `<button type="button" class="nav-item" data-more="${k}">${icon(i)}${esc(l)}</button>`).join('')}
-      <hr style="border:0;border-top:1px solid var(--line);width:100%">
-      <div class="muted" style="font-size:13px">${esc(S.profile.full_name || S.profile.email)} · ${esc(S.profile.role)}</div>
-      <div class="chip-row"><button type="button" class="btn sm" data-t>${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light mode' : 'Dark mode'}</button><button type="button" class="btn sm" data-l>${icon('out')}Sign out</button></div><div class="faint" style="font-size:11px;margin-top:10px">App version ${APP_VERSION}</div></div>`,
+    body: `<div class="more-me"><div class="avatar">${esc(initials(S.profile.full_name || S.profile.email))}</div><div class="me-t"><b>${esc(S.profile.full_name || S.profile.email)}</b><span>${esc(S.profile.role)} · v${APP_VERSION}</span></div></div>
+      <div class="more-grid">${items.map(([k, l, i]) => `<button type="button" class="more-tile ${S.view === k ? 'on' : ''}" data-more="${k}"><span class="mt-ic">${icon(i)}</span><span>${esc(l)}</span></button>`).join('')}</div>
+      <div class="more-foot"><button type="button" class="btn" data-t>${icon(S.theme === 'dark' ? 'sun' : 'moon')}${S.theme === 'dark' ? 'Light mode' : 'Dark mode'}</button><button type="button" class="btn danger" data-l>${icon('out')}Sign out</button></div>`,
   });
   $$('[data-more]', m.root).forEach((b) => b.addEventListener('click', () => { m.close(); go(b.dataset.more); }));
   $('[data-t]', m.root).addEventListener('click', (e) => { m.close(); toggleTheme(e); });
@@ -555,9 +567,9 @@ function toggleTheme(e) {
   e?.stopPropagation();
   S.theme = S.theme === 'dark' ? 'light' : 'dark';
   localStorage.setItem('ledger.theme', S.theme);
-  document.documentElement.dataset.theme = S.theme;
   document.querySelector('meta[name=theme-color]')?.setAttribute('content', S.theme === 'dark' ? '#0b1020' : '#f4f6fb');
-  renderShell(); renderView();
+  const redraw = () => { document.documentElement.dataset.theme = S.theme; renderShell(); renderView(); };
+  if (document.startViewTransition && !reduceMotion()) document.startViewTransition(redraw); else redraw();
 }
 
 function go(view, filters) {
@@ -574,12 +586,35 @@ function renderView() {
   const el = $('#view');
   const title = NAV.find((n) => n[0] === S.view)?.[1] || 'Dashboard';
   $('#view-title').textContent = title;
+  const info = PAGE_INFO[S.view]; const ph = $('#page-head');
+  if (ph) ph.innerHTML = info && S.storeId ? `<div class="hero-head ph-auto"><div><div class="eyebrow">${esc(store()?.name || '')} · ${esc(title)}</div><h1>${esc(info[1])}</h1><p class="lede">${esc(info[0])}</p></div></div>` : '';
   if (!S.storeId) { el.innerHTML = `<div class="card empty">No store is assigned to your account yet.${isAdmin() ? ' <br><br><button class="btn primary" id="mk">Create your first store</button>' : ' Ask the admin to give you access.'}</div>`; $('#mk')?.addEventListener('click', () => V.storeForm()); return; }
   if (!S.data) { el.innerHTML = `<div class="grid kpis">${'<div class="card sk" style="height:118px"></div>'.repeat(8)}</div><div class="grid cols-3" style="margin-top:14px"><div class="card sk" style="height:340px"></div><div class="card sk" style="height:340px"></div></div>`; return; }
   const fn = V[S.view] || V.dashboard;
   if (['finance', 'pnl', 'riders', 'ads'].includes(S.view) && !canFinance()) { el.innerHTML = '<div class="card empty">Finance is hidden for your account.</div>'; return; }
   el.classList.remove('enter'); void el.offsetWidth; el.classList.add('enter');
   fn(el);
+  animateView(el);
+}
+
+// count up plain money / % values and fade table rows in, without touching the view code
+function animateView(el) {
+  if (reduceMotion()) return;
+  const vals = $$('.kpi .value, .ph-stats b, .mc-row b', el).filter((v) => !v.children.length && !v.dataset.count && !v.closest('[data-count]'));
+  const items = [];
+  vals.forEach((v) => {
+    const t = v.textContent.trim(); const m = t.match(/^(−|-)?\s*Rs\s?([\d,]+)$/);
+    if (m) { const n = +m[2].replace(/,/g, '') * (m[1] ? -1 : 1); if (Math.abs(n) >= 10) items.push({ v, n, f: (x) => money(x) }); return; }
+    const pm = t.match(/^(-?[\d.]+)%$/); if (pm) items.push({ v, n: +pm[1], f: (x) => x.toFixed((pm[1].split('.')[1] || '').length) + '%' });
+  });
+  if (items.length) {
+    const t0 = performance.now(); const dur = 900; const ease = (k) => 1 - Math.pow(1 - k, 4);
+    const final = items.map((it) => it.v.textContent);
+    const tick = (now) => { const k = Math.min(1, (now - t0) / dur); items.forEach((it, i) => { it.v.textContent = k >= 1 ? final[i] : it.f(it.n * ease(k)); }); if (k < 1) requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }
+  $$('.table-wrap tbody', el).forEach((tb) => [...tb.rows].slice(0, 14).forEach((r, i) => { r.style.animationDelay = (0.12 + i * 0.025) + 's'; r.classList.add('row-in'); }));
+  $$('.list-cards', el).forEach((lc) => [...lc.children].slice(0, 10).forEach((c, i) => { c.style.animationDelay = (0.1 + i * 0.04) + 's'; c.classList.add('row-in'); }));
 }
 
 async function refresh() {

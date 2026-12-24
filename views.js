@@ -205,7 +205,7 @@ function orders(el) {
   });
   const canW = L.canWrite('orders');
   el.innerHTML = `
-    <div class="toolbar">
+    <div class="toolbar ftb">
       <input class="input grow" id="o-q" placeholder="Search product, order no, notes…" value="${esc(orderUI.q)}">
       <select class="input" id="o-status"><option value="">All statuses</option>${[...STATUSES, 'Redispatched'].map((s) => `<option ${orderUI.status === s ? 'selected' : ''} value="${s}">${s === 'Redispatched' ? 'Re-dispatched' : s}</option>`).join('')}</select>
       <select class="input" id="o-product"><option value="">All products</option>${D.products.map((p) => `<option value="${p.id}" ${orderUI.product === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
@@ -386,7 +386,7 @@ function products(el) {
       <div class="list-cards">${rows.map((x) => `<div class="lc" data-open="${x.p.id}">
         <div><div class="t">${esc(x.p.name)}</div><div class="s">${esc(x.cat?.name || 'No category')} · ${x.cat ? num(x.cat.commission_pct).toFixed(2) + '% comm.' : ''}</div>
         <div class="s">Cost ${x.cost != null ? money(x.cost, 2) : '—'} · Sale ${x.p.sale_price ? money(x.p.sale_price) : '—'} · ${x.units} units</div></div>
-        <div class="v num ${x.calcSel ? (x.calcSel.profit >= 0 ? 'good' : 'bad') : 'faint'}">${x.calcSel ? money(x.calcSel.profit) : '—'}<div class="s">per unit</div></div></div>`).join('')}</div>`;
+        <div class="v num ${x.calcSel ? (x.calcSel.profit >= 0 ? 'good' : 'bad') : 'faint'}">${x.calcSel ? `${money(x.calcSel.profit)}<div class="s">profit / unit</div>` : '<span class="tag">Add sale price</span>'}</div></div>`).join('')}</div>`;
     $$('[data-open]', el).forEach((b) => b.addEventListener('click', () => productDetail(b.dataset.open)));
   };
   $('#p-q').addEventListener('input', L.debounce((e) => { prodUI.q = e.target.value; draw(); }, 120));
